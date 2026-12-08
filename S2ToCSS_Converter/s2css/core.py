@@ -9,6 +9,12 @@ import csv, json, re, shutil, subprocess, time, traceback
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from .dmx_binary import parse_binary_v9, summarize_graph, extract_transform_records, DMXError
+from .model_inventory import build_model_instance_inventory, write_model_instance_inventory
+from .model_pipeline import process_model_instances, process_geometry_mesh_models, build_prop_entities, extract_smd_material_names
+from .vmap_export import export_vmap_to_vmf
+from .materials import convert_vmat_references, scan_dmx_material_references, collect_vmat_references, stage_materials_to_game
+from .entity_conversion import build_entity_conversion, append_entity_blocks, append_worldspawn_properties
+from .entity_substitutions import load_entity_substitutions
 
 @dataclass
 class Report:
@@ -23,6 +29,23 @@ class Report:
         self.errors = self.errors or []
         self.counts = self.counts or {}
 
+def project_root_for_map(map_path: Path) -> Path:
+    """Resolve an addon root when the selected VMAP lives in its conventional maps/ folder."""
+    parent = map_path.parent
+    if parent.name.lower() == 'maps' and parent.parent.is_dir():
+        return parent.parent
+    return parent
+
+
+def project_root_for_input(input_path: Path) -> Path:
+    """Resolve the addon root when a user selects the maps/, models/, or materials/ subfolder."""
+    if input_path.is_dir() and input_path.name.lower() in {'maps', 'models', 'materials'}:
+        parent = input_path.parent
+        if (parent / 'materials').is_dir() or (parent / 'models').is_dir() or (parent / 'maps').is_dir():
+            return parent
+    return project_root_for_map(input_path)
+
+
 def discover_inputs(path: Path):
     if path.is_file(): return [path]
     exts={'.vmap','.vmap_c','.obj','.gltf','.glb','.ply','.stl'}
@@ -33,6 +56,7 @@ def detect_kind(p: Path):
     if n.endswith('.vmap_c'): return 'compiled_vmap'
     if p.suffix.lower()=='.vmap': return 'editable_vmap'
     if p.suffix.lower() in ('.obj','.gltf','.glb','.ply','.stl'): return 'geometry_export'
+    if p.suffix.lower() in ('.fbx','.dmx'): return 'model_source'
     if n.endswith(('.vmat_c','.vtex_c','.vmdl_c')): return 'compiled_asset'
     return 'unknown'
 
@@ -92,7 +116,7 @@ def scan_vmap_text(path: Path):
             'dmx_transform_records': transforms,
             'dmx_model_references': summary['model_references'],
             'dmx_material_references': summary['material_references'],
-            'note':'Binary DMX v9 object graph and transforms are decoded. Mesh coordinates/faces are inventoried but not yet reconstructed into VMF brushes.'
+            'note':'This inventory stage reports binary DMX nodes and transforms; the separate VMAP export stage emits supported convex brushes.'
         })
         result['model_references'] = sorted(set(result['model_references']) | set(summary['model_references']))
         result['material_references'] = sorted(set(result['material_references']) | set(summary['material_references']))
@@ -160,9 +184,9 @@ def analyze_project(project_root: Path, output_dir: Path, progress_callback=None
             'material_refs_missing':sum(not r['exists'] for r in material_rows),
         },
         'limitations':[
-            'Binary DMX v9 object graph and selected transform records are decoded; schema-aware geometry conversion is not complete.',
-            'CMapMesh topology and vertex streams are inventoried but not yet reconstructed as VMF convex solids.',
-            'No playable VMF is generated from an editable VMAP by the inventory step alone.',
+            'This report is an inventory only; the separate conversion stage exports supported closed planar convex CMapMesh brushes.',
+            'Complex, open, non-planar, non-manifold, and non-convex meshes are skipped for manual model conversion.',
+            'Full Source 2 entity semantics, output behavior, shader parity, and coordinate conventions still require Hammer/game validation.',
         ]
     }
     output_dir.mkdir(parents=True,exist_ok=True)
@@ -219,6 +243,16 @@ def write_world_vmf(out: Path, mapname: str, brushes: list, prop_entities: list)
         for k,v in e.items(): parts.append(f' "{quote(k)}" "{quote(v)}"\n')
         parts.append('}\n')
     out.write_text(''.join(parts),encoding='utf-8')
+
+def append_vmf_entities(out: Path, prop_entities: list):
+    """Append top-level VMF entities after the worldspawn block."""
+    with out.open('a', encoding='utf-8', newline='\n') as handle:
+        for entity in prop_entities:
+            handle.write('entity\n{\n')
+            for key, value in entity.items():
+                handle.write(f' "{quote(key)}" "{quote(value)}"\n')
+            handle.write('}\n')
+
 
 def mesh_to_vmf(mesh_path: Path, output_dir: Path, report: Report, mode='static_props', max_faces=5000):
     try:
@@ -280,7 +314,7 @@ def convert_texture_folder(source: Path, output_dir: Path, vtfcmd: str, report: 
         except Exception as ex: report.errors.append(f'Texture conversion failed for {p}: {ex}')
     return count
 
-def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callback=None, progress_callback=None):
+def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callback=None, progress_callback=None, toolchain=None):
     def progress(message):
         print('[S2ToCSS] '+message, flush=True)
         if progress_callback: progress_callback(message)
@@ -310,7 +344,268 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
                 invpath=output_dir/(p.stem+'_inventory.json')
                 invpath.write_text(json.dumps(inv,indent=2),encoding='utf-8')
                 report.counts.setdefault('vmap_inventory_files', []).append(str(invpath))
+                geometry_vmf = None
+                geometry_success = False
+                material_scan = {}
+                materials_root = (Path(toolchain.get('materials_root')).expanduser()
+                                  if toolchain and toolchain.get('materials_root') else None)
                 if inv.get('dmx_parsed'):
+                    try:
+                        geometry_vmf = output_dir / (p.stem + '_brushes.vmf')
+                        geometry_report = output_dir / (p.stem + '_brushes_report.json')
+                        material_map_path = (Path(toolchain.get('material_map')).expanduser()
+                                             if toolchain and toolchain.get('material_map') else None)
+                        progress('Decoding CMapMesh topology and exporting validated convex VMF brushes…')
+                        geometry_result = export_vmap_to_vmf(
+                            p, geometry_vmf, geometry_report, materials_root, material_map_path,
+                            output_dir / (p.stem + '_mesh_models')
+                        )
+                        geometry_success = True
+                        report.counts.setdefault('vmf_outputs', []).append(str(geometry_vmf))
+                        report.counts['cmapmesh_nodes'] = geometry_result.get('cmapmesh_count', 0)
+                        report.counts['brushes_exported'] = geometry_result.get('exported_brush_count', 0)
+                        report.counts['meshes_skipped'] = geometry_result.get('skipped_mesh_count', 0)
+                        material_scan = geometry_result.get('material_scan', {})
+                        material_refs = [
+                            item.get('vmat_path') for item in material_scan.get('materials', [])
+                            if item.get('vmat_path')
+                            and not item.get('vmat_path', '').replace(chr(92), '/').lower().endswith((
+                                'materials/tools/toolsnodraw.vmat',
+                                'materials/tools/toolsinvisible.vmat',
+                                'materials/tools/toolsskybox.vmat',
+                            ))
+                        ]
+                        if materials_root and material_refs:
+                            progress(f'Converting {len(material_refs)} referenced VMAT material(s) and their textures…')
+                            material_search_roots = [
+                                Path(item['path']) for item in material_scan.get('texture_roots', [])
+                                if item.get('exists') and item.get('path')
+                            ]
+                            material_result = convert_vmat_references(
+                                material_refs, materials_root, output_dir / 'materials' / 's2_import',
+                                vtfcmd or (toolchain or {}).get('vtfcmd', ''),
+                                search_roots=material_search_roots
+                            )
+                            material_map = {}
+                            for item in material_result.get('results', []):
+                                output_vmt = Path(item['output_vmt'])
+                                relative = output_vmt.relative_to(output_dir / 'materials' / 's2_import').with_suffix('')
+                                generated_name = 's2_import/' + relative.as_posix()
+                                source_name = str(item.get('source_vmat_ref', '')).replace(chr(92), '/').lstrip('/')
+                                source_names = [source_name, relative.as_posix() + '.vmat',
+                                                'materials/' + relative.as_posix() + '.vmat']
+                                for key in source_names:
+                                    normalized_key = key.replace('\\', '/')
+                                    material_map[normalized_key] = generated_name
+                                    material_map[normalized_key.lower()] = generated_name
+                            # Explicit user mappings take precedence over automatic guesses.
+                            if material_map_path and material_map_path.is_file():
+                                try:
+                                    manual_data = json.loads(material_map_path.read_text(encoding='utf-8-sig'))
+                                    manual_data = manual_data.get('material_map', manual_data) if isinstance(manual_data, dict) else {}
+                                    if isinstance(manual_data, dict):
+                                        for key, value in manual_data.items():
+                                            if isinstance(value, str):
+                                                normalized_key = str(key).replace(chr(92), '/')
+                                                material_map[normalized_key] = value
+                                                material_map[normalized_key.lower()] = value
+                                except (OSError, json.JSONDecodeError) as exc:
+                                    report.warnings.append(f"Could not merge custom material mappings: {exc}")
+                            report.counts['vmat_converted'] = material_result.get('converted_count', 0)
+                            report.counts['vmat_missing'] = len(material_result.get('missing_vmat', []))
+                            report.counts['material_conversion_report'] = str(output_dir / (p.stem + '_material_conversion.json'))
+                            (output_dir / (p.stem + '_material_conversion.json')).write_text(
+                                json.dumps(material_result, indent=2), encoding='utf-8'
+                            )
+                            report.warnings.extend(material_result.get('warnings', []))
+                            report.warnings.extend(material_result.get('limitations', []))
+                            # Re-run the VMAP exporter with generated VMT names so face slots use them.
+                            if material_map:
+                                progress('Applying generated VMT names to VMF face material assignments…')
+                                # The exporter accepts an explicit map file; write the generated map temporarily.
+                                generated_map = output_dir / (p.stem + '_generated_material_map.json')
+                                generated_map.write_text(json.dumps({'material_map': material_map}, indent=2), encoding='utf-8')
+                                geometry_result = export_vmap_to_vmf(
+                                    p, geometry_vmf, geometry_report, materials_root, generated_map,
+                                    output_dir / (p.stem + '_mesh_models')
+                                )
+                                generated_map.unlink(missing_ok=True)
+                            if toolchain and toolchain.get('game_dir'):
+                                game_target = Path(toolchain['game_dir']).expanduser()
+                                if game_target.is_dir():
+                                    staged = stage_materials_to_game(output_dir / 'materials' / 's2_import', game_target)
+                                    report.counts['materials_staged_to_game'] = max(
+                                        report.counts.get('materials_staged_to_game', 0), staged
+                                    )
+                                    report.counts['materials_stage_target'] = str(game_target / 'materials' / 's2_import')
+                                else:
+                                    report.warnings.append(f"Configured CS:S game directory does not exist: {game_target}")
+                        report.counts.setdefault('mesh_reports', []).append(str(geometry_report))
+                        skipped_meshes = [
+                            item for item in geometry_result.get('meshes', [])
+                            if item.get('status') in {'manual_or_unsupported', 'model_candidate'}
+                        ]
+                        if skipped_meshes:
+                            report.warnings.append(
+                                f'{len(skipped_meshes)} CMapMesh node(s) were not exported as VMF brushes because they were '
+                                'too complex, ambiguous, open, non-planar, non-manifold, or non-convex; eligible meshes are sent through the model pipeline. '
+                                f'First reason: {skipped_meshes[0].get("reason", "see mesh report")}'
+                            )
+                        progress(
+                            f'Brush export complete: {geometry_result.get("exported_brush_count", 0)} '
+                            f'exported, {geometry_result.get("skipped_mesh_count", 0)} skipped.'
+                        )
+                        mesh_model_result = process_geometry_mesh_models(
+                            geometry_result, output_dir, toolchain=toolchain or {}, progress=progress
+                        )
+                        mesh_model_manifest = output_dir / (p.stem + '_mesh_model_pipeline_manifest.json')
+                        mesh_model_manifest.write_text(json.dumps(mesh_model_result, indent=2), encoding='utf-8')
+                        report.counts['complex_mesh_model_candidates'] = geometry_result.get('model_candidate_count', 0)
+                        report.counts['complex_mesh_models_compiled'] = sum(
+                            1 for item in mesh_model_result.get('models', []) if item.get('status') == 'compiled'
+                        )
+                        report.counts['complex_mesh_models_failed'] = sum(
+                            1 for item in mesh_model_result.get('models', []) if item.get('status') == 'failed'
+                        )
+                        report.counts['complex_mesh_model_manifest'] = str(mesh_model_manifest)
+                        report.warnings.extend(mesh_model_result.get('warnings', []))
+                        report.errors.extend(mesh_model_result.get('errors', []))
+                        mesh_prop_entities = build_prop_entities(
+                            mesh_model_result.get('prop_entities', []),
+                            mesh_model_result.get('compiled_models', {}), report.warnings
+                        )
+                        if mesh_prop_entities and geometry_vmf.is_file():
+                            for mesh_prop_index, mesh_prop in enumerate(mesh_prop_entities):
+                                mesh_prop['id'] = str(3000000 + mesh_prop_index)
+                            appended_mesh_props = append_entity_blocks(geometry_vmf, mesh_prop_entities)
+                            report.counts['complex_mesh_prop_entities'] = appended_mesh_props
+                            progress(f'Added {appended_mesh_props} automatically compiled complex-mesh prop(s) to the VMF.')
+                    except Exception as mesh_error:
+                        report.errors.append(f'{p.name}: native CMapMesh VMF export failed: {mesh_error}')
+                if inv.get('dmx_parsed'):
+                    model_rows = build_model_instance_inventory(inv)
+                    model_json, model_csv = write_model_instance_inventory(model_rows, output_dir, p.stem)
+                    report.counts['model_instances_found'] = report.counts.get('model_instances_found', 0) + len(model_rows)
+                    report.counts.setdefault('model_instance_inventories', []).extend([str(model_json), str(model_csv)])
+                    progress(f'Model inventory complete: {len(model_rows)} model-backed entity instance(s) identified.')
+                    model_root = project_root_for_input(input_path) if input_path.is_dir() else project_root_for_map(p)
+                    progress('Resolving editable FBX/DMX sources and running the optional Blender/studiomdl model pipeline…')
+                    model_result = process_model_instances(
+                        model_root, model_rows, output_dir, toolchain=toolchain or {}, progress=progress,
+                        manifest_name=p.stem + '_model_pipeline_manifest.json'
+                    )
+                    report.counts['model_smd_material_paths_normalized'] = sum(
+                        len(item.get('blender', {}).get('material_path_changes', []))
+                        for item in model_result.get('models', [])
+                    )
+                    # Model DMX files can reference their own VMATs independently of the map's world meshes.
+                    model_material_refs = set()
+                    for model_row in model_rows:
+                        model_material_refs.update(collect_vmat_references(model_row.get('materialoverride', '')))
+                    for entity_record in inv.get('dmx_transform_records', []):
+                        model_material_refs.update(collect_vmat_references(entity_record.get('entity_properties', {})))
+                    for model_record in model_result.get('models', []):
+                        source_file = model_record.get('source_file')
+                        if source_file and Path(source_file).suffix.lower() == '.dmx' and Path(source_file).is_file():
+                            try:
+                                model_material_refs.update(scan_dmx_material_references(Path(source_file)))
+                            except Exception as model_material_error:
+                                report.warnings.append(
+                                    f"Could not scan model material dependencies in {Path(source_file).name}: {model_material_error}"
+                                )
+                    if materials_root and model_material_refs:
+                        model_search_roots = [
+                            Path(item['path']) for item in material_scan.get('texture_roots', [])
+                            if item.get('exists') and item.get('path')
+                        ]
+                        model_material_result = convert_vmat_references(
+                            sorted(model_material_refs), materials_root,
+                            output_dir / 'materials' / 's2_import',
+                            vtfcmd or (toolchain or {}).get('vtfcmd', ''),
+                            search_roots=model_search_roots,
+                            brush_material=False
+                        )
+                        model_material_report = output_dir / (p.stem + '_model_material_conversion.json')
+                        model_material_report.write_text(json.dumps(model_material_result, indent=2), encoding='utf-8')
+                        report.counts['model_vmat_referenced'] = len(model_material_refs)
+                        report.counts['model_vmat_converted'] = model_material_result.get('converted_count', 0)
+                        report.counts['model_vmat_missing'] = len(model_material_result.get('missing_vmat', []))
+                        report.counts['model_material_conversion_report'] = str(model_material_report)
+                        report.warnings.extend(model_material_result.get('warnings', []))
+                        report.warnings.extend(model_material_result.get('limitations', []))
+                        if toolchain and toolchain.get('game_dir'):
+                            game_target = Path(toolchain['game_dir']).expanduser()
+                            if game_target.is_dir():
+                                staged = stage_materials_to_game(output_dir / 'materials' / 's2_import', game_target)
+                                report.counts['materials_staged_to_game'] = max(
+                                    report.counts.get('materials_staged_to_game', 0), staged
+                                )
+                                report.counts['materials_stage_target'] = str(game_target / 'materials' / 's2_import')
+                    missing_smd_materials = []
+                    game_material_root = (
+                        Path(toolchain['game_dir']).expanduser() / 'materials'
+                        if toolchain and toolchain.get('game_dir') else None
+                    )
+                    for model_record in model_result.get('models', []):
+                        smd_file = model_record.get('smd_file')
+                        if not smd_file or not Path(smd_file).is_file():
+                            continue
+                        try:
+                            material_names = extract_smd_material_names(smd_file)
+                        except Exception as smd_error:
+                            report.warnings.append(f"Could not inspect SMD materials in {Path(smd_file).name}: {smd_error}")
+                            continue
+                        for material_name in material_names:
+                            relative = material_name.replace(chr(92), '/').strip().strip('"')
+                            if relative.lower().startswith('materials/'):
+                                relative = relative[10:]
+                            if relative.lower().startswith('s2_import/'):
+                                relative = relative[10:]
+                            for suffix in ('.vmat_c', '.vmat', '.vmt'):
+                                if relative.lower().endswith(suffix):
+                                    relative = relative[:-len(suffix)]
+                                    break
+                            candidates = [output_dir / 'materials' / 's2_import' / (relative + '.vmt')]
+                            if game_material_root:
+                                candidates.extend([
+                                    game_material_root / 's2_import' / (relative + '.vmt'),
+                                    game_material_root / (relative + '.vmt'),
+                                ])
+                            if not any(candidate.is_file() for candidate in candidates):
+                                missing_smd_materials.append({
+                                    'model': model_record.get('source_model', ''),
+                                    'material': material_name,
+                                })
+                    report.counts['model_smd_materials_missing_vmt'] = len(missing_smd_materials)
+                    if missing_smd_materials:
+                        report.warnings.append(
+                            f"{len(missing_smd_materials)} SMD material name(s) have no matching VMT in the output or configured CS:S materials folder; see the model manifest and conversion report."
+                        )
+                    report.counts['unique_model_sources'] = len(model_result.get('models', []))
+                    report.counts['compiled_model_variants'] = sum(
+                        len(item.get('compiled', {})) for item in model_result.get('models', [])
+                    )
+                    report.warnings.extend(model_result.get('warnings', []))
+                    report.errors.extend(model_result.get('errors', []))
+                    prop_entities = build_prop_entities(
+                        model_rows, model_result.get('compiled_models', {}), report.warnings
+                    )
+                    if prop_entities:
+                        if geometry_success and geometry_vmf is not None and geometry_vmf.is_file():
+                            append_entity_blocks(geometry_vmf, prop_entities)
+                            report.counts['model_prop_entities'] = report.counts.get('model_prop_entities', 0) + len(prop_entities)
+                            progress(f'Appended {len(prop_entities)} compiled model prop entity/ies to {geometry_vmf.name}.')
+                        else:
+                            model_vmf = output_dir / (p.stem + '_model_entities.vmf')
+                            write_world_vmf(model_vmf, p.stem, [], [])
+                            append_entity_blocks(model_vmf, prop_entities)
+                            report.counts.setdefault('vmf_outputs', []).append(str(model_vmf))
+                            report.counts['model_prop_entities'] = report.counts.get('model_prop_entities', 0) + len(prop_entities)
+                            report.warnings.append(
+                                f'{model_vmf.name} contains converted model entities only because brush export failed.'
+                            )
+                    else:
+                        progress('No compiled model assets were available for VMF entity placement.')
                     csv_path=output_dir/(p.stem+'_transform_inventory.csv')
                     fields=['index','class','name','origin_x','origin_y','origin_z','pitch','yaw','roll','scale_x','scale_y','scale_z','mesh_face_count','mesh_vertex_count','mesh_materials','entity_properties_class']
                     with csv_path.open('w',newline='',encoding='utf-8-sig') as f:
@@ -322,10 +617,68 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
                                 'mesh_face_count':row.get('mesh_face_count'),'mesh_vertex_count':row.get('mesh_vertex_count'),'mesh_materials':';'.join(row.get('mesh_materials') or []),
                                 'entity_properties_class':row.get('entity_properties_class')})
                     report.counts.setdefault('transform_csv_outputs',[]).append(str(csv_path))
+                    # Convert non-model Hammer entities and any structured output connections.
+                    entity_substitution_map = load_entity_substitutions(project_root_for_map(p))
+                    entity_result = build_entity_conversion(inv.get('dmx_transform_records', []), entity_substitution_map)
+                    entity_json = output_dir / (p.stem + '_entity_conversion.json')
+                    entity_json.write_text(json.dumps(entity_result, indent=2), encoding='utf-8')
+                    report.counts['entities_converted'] = entity_result.get('entity_count', 0)
+                    substitution_summary = entity_result.get('entity_substitutions', {})
+                    report.counts['entity_substitutions'] = substitution_summary.get('count', 0)
+                    report.counts['entity_substitution_details'] = substitution_summary.get('by_mapping', {})
+                    report.counts['light_conversion_notes'] = len(entity_result.get('light_conversion_notes', []))
+                    for light_note in entity_result.get('light_conversion_notes', []):
+                        report.warnings.append(f"Light entity {light_note.get('element_index')}: {light_note.get('note')}")
+                    report.counts['entity_io_connections'] = entity_result.get('connection_count', 0)
+                    report.counts['model_prop_io_connections'] = entity_result.get('model_prop_connection_count', 0)
+                    report.counts['entities_skipped'] = len(entity_result.get('skipped_entities', []))
+                    report.counts['entity_properties_unmapped'] = len(entity_result.get('unsupported_properties', []))
+                    report.counts['entity_io_targets_unresolved'] = len(entity_result.get('unresolved_connections', []))
+                    if entity_result.get('unresolved_connections'):
+                        report.warnings.append(
+                            f"{len(entity_result['unresolved_connections'])} output connection target(s) could not be matched to an inventoried targetname; see {entity_json.name}."
+                        )
+                    if entity_result.get('unsupported_properties'):
+                        report.warnings.append(
+                            f"{len(entity_result['unsupported_properties'])} Source 2-prefixed entity property value(s) were not mapped; see {entity_json.name}."
+                        )
+                    if substitution_summary.get('diagnostics'):
+                        report.warnings.append(
+                            f"Applied {substitution_summary.get('count', 0)} Source 2-to-Source 1 entity class substitution(s); verify the resulting entities in Hammer."
+                        )
+                    report.counts['entity_conversion_report'] = str(entity_json)
+                    if entity_result.get('skipped_entities'):
+                        report.warnings.append(
+                            f"{len(entity_result['skipped_entities'])} entity class(es) were not emitted; see {entity_json.name}."
+                        )
+                    converted_entities = entity_result.get('entities', [])
+                    worldspawn_properties = entity_result.get('worldspawn_properties', {})
+                    if converted_entities or worldspawn_properties:
+                        entity_target = geometry_vmf if geometry_success and geometry_vmf and geometry_vmf.is_file() else output_dir / (p.stem + '_entities.vmf')
+                        if entity_target != geometry_vmf and not entity_target.exists():
+                            write_world_vmf(entity_target, p.stem, [], [])
+                        if worldspawn_properties:
+                            merged_world_keys = append_worldspawn_properties(entity_target, worldspawn_properties)
+                            report.counts['worldspawn_keyvalues_merged'] = merged_world_keys
+                        if converted_entities:
+                            appended = append_entity_blocks(entity_target, converted_entities)
+                            report.counts['entities_written_to_vmf'] = appended
+                        report.counts.setdefault('vmf_outputs', []).append(str(entity_target)) if str(entity_target) not in report.counts.get('vmf_outputs', []) else None
+                        progress(f'Wrote {len(converted_entities)} Source 1 entity/entities, {entity_result.get("connection_count", 0)} I/O connection(s), and {len(worldspawn_properties)} worldspawn keyvalue(s).')
                     progress(f'DMX parse complete: {inv.get("dmx_element_count",0)} elements; {inv.get("dmx_transform_record_count",0)} transform records.')
-                report.warnings.append(f'{p.name}: editable VMAP graph and transform inventory generated. VMF brush reconstruction from mesh topology is not complete yet.')
             elif kind=='compiled_vmap':
                 report.warnings.append(f'{p.name}: compiled VMAP detected. This converter does not require compiled maps; select the editable .vmap and its associated assets for native parsing.')
+            elif kind=='model_source':
+                model_ref = p.with_suffix('.vmdl').name
+                model_row = {'source_model':model_ref,'source_entity_class':'prop_static','origin':[0,0,0],
+                             'angles':[0,0,0],'scales':[1,1,1],'element_index':None}
+                model_result = process_model_instances(
+                    p.parent, [model_row], output_dir, toolchain=toolchain or {}, progress=progress,
+                    manifest_name=p.stem + '_model_pipeline_manifest.json'
+                )
+                report.warnings.extend(model_result.get('warnings', []))
+                report.errors.extend(model_result.get('errors', []))
+                report.counts.setdefault('model_pipeline_manifests', []).append(str(output_dir/(p.stem + '_model_pipeline_manifest.json')))
             elif kind=='geometry_export':
                 vmf=mesh_to_vmf(p,output_dir,report)
                 report.counts.setdefault('vmf_outputs',[]).append(str(vmf))
@@ -334,9 +687,13 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
         except Exception as ex:
             report.errors.append(f'{p}: {ex}')
     # Loose raster textures can be converted when the user selected a directory.
-    texture_root = input_path if input_path.is_dir() else input_path.parent
+    project_root = project_root_for_input(input_path)
+    configured_materials = (Path(toolchain.get('materials_root')).expanduser()
+                            if toolchain and toolchain.get('materials_root') else None)
+    default_materials = project_root / 'materials'
+    texture_root = configured_materials or (default_materials if default_materials.is_dir() else project_root)
     try:
-        progress('Checking loose textures and running configured VTF conversion if available…')
+        progress('Checking the selected addon materials folder and running configured VTF conversion if available…')
         texture_count = convert_texture_folder(texture_root, output_dir, vtfcmd, report)
         if texture_count:
             report.counts['raster_textures_processed'] = texture_count

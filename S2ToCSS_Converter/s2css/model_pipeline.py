@@ -317,6 +317,7 @@ def process_model_instances(
     game_dir = str(tools.get("game_dir", "")).strip()
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     rows = list(rows)
+    result = {"models": [], "compiled_models": {}, "warnings": [], "errors": []}
     usages: dict[str, set[str]] = {}
     scales_by_ref: dict[str, set[tuple[float, float, float]]] = {}
     for row in rows:
@@ -328,7 +329,6 @@ def process_model_instances(
             except ValueError as exc:
                 result["warnings"].append(f"{ref} instance {row.get('element_index')}: {exc}.")
 
-    result = {"models": [], "compiled_models": {}, "warnings": [], "errors": []}
     source_root = out / "models" / "s2_import"
     source_root.mkdir(parents=True, exist_ok=True)
 

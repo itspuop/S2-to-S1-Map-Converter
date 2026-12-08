@@ -6,6 +6,7 @@ from pathlib import Path
 from s2css.model_pipeline import (
     build_prop_entities,
     process_geometry_mesh_models,
+    process_model_instances,
     extract_smd_material_names,
     find_model_source,
     safe_name,
@@ -204,6 +205,17 @@ class ModelPipelineTests(unittest.TestCase):
         warnings = []
         self.assertEqual(build_prop_entities(rows, compiled, warnings), [])
         self.assertTrue(any("no compiled model variant exists for scale" in warning for warning in warnings))
+
+    def test_invalid_instance_scale_is_reported_without_crashing_inventory(self):
+        with TemporaryDirectory() as tmp:
+            result = process_model_instances(tmp, [{
+                "source_model": "models/props/missing.vmdl",
+                "source_entity_class": "prop_static",
+                "element_index": 77,
+                "scales": ["not-a-number", 1, 1],
+            }], Path(tmp) / "out", toolchain={})
+            self.assertTrue(any("non-numeric value" in warning for warning in result["warnings"]))
+            self.assertEqual(len(result["models"]), 1)
 
 
 if __name__ == "__main__":

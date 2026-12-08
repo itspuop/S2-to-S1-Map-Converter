@@ -517,9 +517,15 @@ def build_prop_entities(rows: Iterable[dict], compiled_models: dict, warnings: l
             warnings.append(f"Skipped {ref} instance {row.get('element_index')}: {exc}.")
             continue
         scale_key = scale_variant_key(scale)
-        model = (compiled_models.get(f"{ref}|scale={scale_key}", {}).get(variant)
-                 or compiled_models.get(ref, {}).get(variant))
+        model = compiled_models.get(f"{ref}|scale={scale_key}", {}).get(variant)
+        if not model and all(abs(value - 1.0) <= 1e-5 for value in scale):
+            model = compiled_models.get(ref, {}).get(variant)
         if not model:
+            if any(abs(value - 1.0) > 1e-5 for value in scale):
+                warnings.append(
+                    f"Skipped {ref} instance {row.get('element_index')}: no compiled model variant "
+                    f"exists for scale {list(scale)}."
+                )
             continue
         origin = row.get("origin") or []
         angles = row.get("angles") or []

@@ -78,10 +78,6 @@ def test_binary_vmap_inventory():
         assert 'materials/custom/wall.vmat' in inv['material_references']
         assert 'not decoded' in inv['note']
 
-if __name__=='__main__':
-    test_detect(); test_folder_discovery_includes_model_sources(); test_project_input_filter_avoids_duplicate_model_assets(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); test_smd_scale_baking_and_prop_variant_selection(); print('Smoke tests passed')
-
-
 def test_smd_scale_baking_and_prop_variant_selection():
     from s2css.model_pipeline import scale_smd_geometry, scale_variant_key, build_prop_entities
     with TemporaryDirectory() as d:
@@ -101,4 +97,8 @@ def test_smd_scale_baking_and_prop_variant_selection():
         assert len(entities) == 1
         assert entities[0]["model"] == "models/s2_import/test_scaled.mdl"
         assert not warnings
+
+if __name__=='__main__':
+    test_detect(); test_folder_discovery_includes_model_sources(); test_project_input_filter_avoids_duplicate_model_assets(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); test_smd_scale_baking_and_prop_variant_selection(); print('Smoke tests passed')
+
 

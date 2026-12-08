@@ -22,6 +22,20 @@ def test_folder_discovery_includes_model_sources():
         found = {p.name.lower() for p in discover_inputs(root)}
         assert found == {'surf_test.vmap', 'prop_tree.dmx', 'prop_rock.fbx'}
 
+def test_project_input_filter_avoids_duplicate_model_assets():
+    from s2css.core import filter_project_inputs
+    with TemporaryDirectory() as d:
+        root = Path(d)
+        map_file = root / 'maps' / 'surf_test.vmap'
+        model_file = root / 'models' / 'prop_tree.dmx'
+        map_file.parent.mkdir(parents=True)
+        model_file.parent.mkdir(parents=True)
+        map_file.write_bytes(b'')
+        model_file.write_bytes(b'')
+        selected = [map_file, model_file]
+        assert filter_project_inputs(root, selected) == [map_file]
+        assert filter_project_inputs(root / 'models', [model_file]) == [model_file]
+
 def test_project_root_resolution():
     with TemporaryDirectory() as d:
         addon = Path(d) / 'test_addon'
@@ -65,4 +79,4 @@ def test_binary_vmap_inventory():
         assert 'not decoded' in inv['note']
 
 if __name__=='__main__':
-    test_detect(); test_folder_discovery_includes_model_sources(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); print('Smoke tests passed')
+    test_detect(); test_folder_discovery_includes_model_sources(); test_project_input_filter_avoids_duplicate_model_assets(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); print('Smoke tests passed')

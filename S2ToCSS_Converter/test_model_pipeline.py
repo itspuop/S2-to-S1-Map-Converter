@@ -194,7 +194,7 @@ class ModelPipelineTests(unittest.TestCase):
         self.assertEqual(entities[0]["classname"], "prop_dynamic_override")
         self.assertEqual(entities[0]["model"], "models/s2_import/crate_dynamic.mdl")
 
-    def test_non_unit_scale_is_skipped_for_css(self):
+    def test_non_unit_scale_requires_matching_baked_model_variant(self):
         rows = [{
             "source_model": "models/props/crate.vmdl",
             "source_entity_class": "prop_static",
@@ -203,7 +203,7 @@ class ModelPipelineTests(unittest.TestCase):
         compiled = {"models/props/crate.vmdl": {"static": "models/s2_import/crate_static.mdl"}}
         warnings = []
         self.assertEqual(build_prop_entities(rows, compiled, warnings), [])
-        self.assertTrue(warnings)
+        self.assertTrue(any("no compiled model variant exists for scale" in warning for warning in warnings))
 
 
 if __name__ == "__main__":

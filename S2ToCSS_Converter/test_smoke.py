@@ -9,6 +9,19 @@ def test_detect():
     assert detect_kind(Path('x.fbx')) == 'model_source'
     assert detect_kind(Path('x.dmx')) == 'model_source'
 
+def test_folder_discovery_includes_model_sources():
+    from s2css.core import discover_inputs
+    with TemporaryDirectory() as d:
+        root = Path(d)
+        (root / 'maps').mkdir()
+        (root / 'models').mkdir()
+        (root / 'maps' / 'surf_test.vmap').write_bytes(b'')
+        (root / 'models' / 'prop_tree.dmx').write_bytes(b'')
+        (root / 'models' / 'prop_rock.FBX').write_bytes(b'')
+        (root / 'models' / 'ignored.txt').write_text('not an input')
+        found = {p.name.lower() for p in discover_inputs(root)}
+        assert found == {'surf_test.vmap', 'prop_tree.dmx', 'prop_rock.fbx'}
+
 def test_project_root_resolution():
     with TemporaryDirectory() as d:
         addon = Path(d) / 'test_addon'
@@ -52,4 +65,4 @@ def test_binary_vmap_inventory():
         assert 'not decoded' in inv['note']
 
 if __name__=='__main__':
-    test_detect(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); print('Smoke tests passed')
+    test_detect(); test_folder_discovery_includes_model_sources(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); print('Smoke tests passed')

@@ -78,5 +78,27 @@ def test_binary_vmap_inventory():
         assert 'materials/custom/wall.vmat' in inv['material_references']
         assert 'not decoded' in inv['note']
 
+def test_smd_scale_baking_and_prop_variant_selection():
+    from s2css.model_pipeline import scale_smd_geometry, scale_variant_key, build_prop_entities
+    with TemporaryDirectory() as d:
+        root = Path(d)
+        source = root / "source.smd"
+        target = root / "scaled.smd"
+        source.write_text("version 1\nnodes\n0 \"root\" -1\nend\nskeleton\ntime 0\n0 0 0 0 0 0 0\nend\ntriangles\nmat.vmt\n0 1 2 3 0 0 1 0.25 0.5\n0 4 5 6 0 1 0 0.5 0.75\n0 7 8 9 1 0 0 1 1\nend\n")
+        scale = (2.0, 3.0, 4.0)
+        scale_smd_geometry(source, target, scale)
+        vertex_rows = [line.split() for line in target.read_text().splitlines() if line.startswith("0 ") and len(line.split()) >= 9]
+        assert vertex_rows[0][1:4] == ["2", "6", "12"]
+        assert scale_variant_key(scale) == "2_3_4"
+        ref = "models/props/test.vmdl"
+        compiled = {f"{ref}|scale=2_3_4": {"static": "models/s2_import/test_scaled.mdl"}}
+        warnings = []
+        entities = build_prop_entities([{"source_model": ref, "source_entity_class": "prop_static", "origin": [10, 20, 30], "angles": [0, 0, 0], "scales": list(scale)}], compiled, warnings)
+        assert len(entities) == 1
+        assert entities[0]["model"] == "models/s2_import/test_scaled.mdl"
+        assert not warnings
+
 if __name__=='__main__':
-    test_detect(); test_folder_discovery_includes_model_sources(); test_project_input_filter_avoids_duplicate_model_assets(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); print('Smoke tests passed')
+    test_detect(); test_folder_discovery_includes_model_sources(); test_project_input_filter_avoids_duplicate_model_assets(); test_project_root_resolution(); test_project_root_resolution_from_maps_folder(); test_vmf(); test_binary_vmap_inventory(); test_no_viewer_dependency(); test_smd_scale_baking_and_prop_variant_selection(); print('Smoke tests passed')
+
+

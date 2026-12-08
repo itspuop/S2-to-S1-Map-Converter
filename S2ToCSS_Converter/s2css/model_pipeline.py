@@ -243,6 +243,65 @@ def _qc_model_name(qc_path: Path) -> str:
     raise ValueError(f"QC has no $modelname directive: {qc_path}")
 
 
+def normalized_scale(values):
+    """Return a finite three-axis scale, defaulting absent values to identity."""
+    import math
+    raw = list(values or [])
+    raw = (raw + [1.0, 1.0, 1.0])[:3]
+    try:
+        scale = tuple(float(value) for value in raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scale contains a non-numeric value") from exc
+    if not all(math.isfinite(value) for value in scale):
+        raise ValueError("scale contains a non-finite value")
+    if any(abs(value) < 1e-8 for value in scale):
+        raise ValueError("zero scale cannot be represented in a compiled model")
+    return scale
+
+
+def scale_variant_key(scale):
+    return "_".join(f"{value:.6g}".replace("-", "m").replace(".", "p") for value in scale)
+
+
+def scale_smd_geometry(source_smd, target_smd, scale):
+    """Bake non-uniform/negative scale into SMD vertex positions and normals."""
+    import math
+    source, target = Path(source_smd), Path(target_smd)
+    lines = source.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    in_triangles = False
+    triangle_row = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.lower() == "triangles":
+            in_triangles = True
+            continue
+        if not in_triangles or not stripped:
+            continue
+        if stripped.lower() == "end":
+            break
+        if triangle_row == 0:
+            triangle_row = 1
+            continue
+        parts = stripped.split()
+        if len(parts) < 9:
+            raise ValueError(f"Malformed SMD vertex row at line {index + 1}")
+        try:
+            px, py, pz, nx, ny, nz, u, v = [float(value) for value in parts[1:9]]
+        except ValueError as exc:
+            raise ValueError(f"Non-numeric SMD vertex row at line {index + 1}") from exc
+        sx, sy, sz = scale
+        px, py, pz = px * sx, py * sy, pz * sz
+        nx, ny, nz = nx / sx, ny / sy, nz / sz
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length > 1e-12:
+            nx, ny, nz = nx / length, ny / length, nz / length
+        parts[1:9] = [f"{value:.9g}" for value in (px, py, pz, nx, ny, nz, u, v)]
+        lines[index] = " ".join(parts)
+        triangle_row = (triangle_row + 1) % 4
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
+
 def process_model_instances(
     project_root: str | Path,
     rows: Iterable[dict],
@@ -259,10 +318,15 @@ def process_model_instances(
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     rows = list(rows)
     usages: dict[str, set[str]] = {}
+    scales_by_ref: dict[str, set[tuple[float, float, float]]] = {}
     for row in rows:
         ref = str(row.get("source_model", "")).strip()
         if ref:
             usages.setdefault(ref, set()).add(str(row.get("source_entity_class", "prop_static")).lower())
+            try:
+                scales_by_ref.setdefault(ref, set()).add(normalized_scale(row.get("scales")))
+            except ValueError as exc:
+                result["warnings"].append(f"{ref} instance {row.get('element_index')}: {exc}.")
 
     result = {"models": [], "compiled_models": {}, "warnings": [], "errors": []}
     source_root = out / "models" / "s2_import"
@@ -318,30 +382,31 @@ def process_model_instances(
         if not variants:
             variants.add("static")
 
-        for variant in sorted(variants):
-            model_name = f"{base}_{variant}"
-            qc = write_qc(
-                source_root / f"{model_name}.qc", model_name, smd.name,
-                static_prop=(variant == "static"), collision=True,
-            )
-            record.setdefault("qc_files", []).append(str(qc))
-            if not studiomdl or not game_dir:
-                result["warnings"].append(
-                    f"Exported {smd.name} and {qc.name}, but studiomdl and/or the CS:S game directory "
-                    "is not configured; compilation was skipped."
-                )
-                continue
-            try:
-                compiled = compile_qc(studiomdl, game_dir, qc, out)
-                record["compiled"][variant] = compiled
-                record["status"] = "compiled"
-                result["compiled_models"].setdefault(ref, {})[variant] = (
-                    f"models/s2_import/{model_name}.mdl"
-                )
-            except Exception as exc:
-                record["status"] = "compile_failed"
-                record.setdefault("errors", []).append(str(exc))
-                result["errors"].append(f"{ref} ({variant}): {exc}")
+        for scale in sorted(scales_by_ref.get(ref, {(1.0, 1.0, 1.0)})):
+            scale_key = scale_variant_key(scale)
+            is_unit_scale = all(abs(value - 1.0) <= 1e-5 for value in scale)
+            scaled_smd = smd if is_unit_scale else scale_smd_geometry(smd, source_root / f"{base}_scale_{scale_key}.smd", scale)
+            scale_record = {"scale": list(scale), "scale_key": scale_key, "smd_file": str(scaled_smd), "compiled": {}}
+            for variant in sorted(variants):
+                model_name = f"{base}_{variant}" if is_unit_scale else f"{base}_{variant}_scale_{scale_key}"
+                qc = write_qc(source_root / f"{model_name}.qc", model_name, scaled_smd.name, static_prop=(variant == "static"), collision=True)
+                record.setdefault("qc_files", []).append(str(qc))
+                if not studiomdl or not game_dir:
+                    result["warnings"].append(f"Exported {scaled_smd.name} and {qc.name}, but studiomdl and/or the CS:S game directory is not configured; compilation was skipped.")
+                    continue
+                try:
+                    compiled = compile_qc(studiomdl, game_dir, qc, out)
+                    scale_record["compiled"][variant] = compiled
+                    record["compiled"].setdefault(f"{scale_key}:{variant}", compiled)
+                    record["status"] = "compiled"
+                    result["compiled_models"].setdefault(f"{ref}|scale={scale_key}", {})[variant] = f"models/s2_import/{model_name}.mdl"
+                    if is_unit_scale:
+                        result["compiled_models"].setdefault(ref, {})[variant] = f"models/s2_import/{model_name}.mdl"
+                except Exception as exc:
+                    record["status"] = "compile_failed"
+                    record.setdefault("errors", []).append(str(exc))
+                    result["errors"].append(f"{ref} ({variant}, scale {scale}): {exc}")
+            record.setdefault("scale_variants", []).append(scale_record)
         result["models"].append(record)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -446,7 +511,14 @@ def build_prop_entities(rows: Iterable[dict], compiled_models: dict, warnings: l
         if classname not in SUPPORTED_PROP_CLASSES:
             classname = "prop_static"
         variant = "static" if classname == "prop_static" else "dynamic"
-        model = compiled_models.get(ref, {}).get(variant)
+        try:
+            scale = normalized_scale(row.get("scales"))
+        except ValueError as exc:
+            warnings.append(f"Skipped {ref} instance {row.get('element_index')}: {exc}.")
+            continue
+        scale_key = scale_variant_key(scale)
+        model = (compiled_models.get(f"{ref}|scale={scale_key}", {}).get(variant)
+                 or compiled_models.get(ref, {}).get(variant))
         if not model:
             continue
         origin = row.get("origin") or []
@@ -458,15 +530,8 @@ def build_prop_entities(rows: Iterable[dict], compiled_models: dict, warnings: l
         try:
             xyz = [float(v) for v in origin[:3]]
             pyr = [float(v) for v in angles[:3]]
-            scale = [float(v) for v in (scales[:3] if len(scales) >= 3 else [1, 1, 1])]
         except (TypeError, ValueError):
             warnings.append(f"Skipped {ref} instance {row.get('element_index')}: non-numeric transform.")
-            continue
-        if any(abs(value - 1.0) > 1e-5 for value in scale):
-            warnings.append(
-                f"Skipped {ref} instance {row.get('element_index')}: non-unit scale {scale} "
-                "must be baked into a per-scale model variant for CS:S; no entity scale key is emitted."
-            )
             continue
         entity = {
             "id": str(100000 + len(entities)),

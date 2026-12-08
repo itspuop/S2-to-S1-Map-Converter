@@ -48,7 +48,9 @@ def project_root_for_input(input_path: Path) -> Path:
 
 def discover_inputs(path: Path):
     if path.is_file(): return [path]
-    exts={'.vmap','.vmap_c','.obj','.gltf','.glb','.ply','.stl'}
+    # Include editable model sources: the model pipeline supports standalone DMX/FBX,
+    # and folder mode must discover them just as the single-file picker does.
+    exts={'.vmap','.vmap_c','.dmx','.fbx','.obj','.gltf','.glb','.ply','.stl'}
     return sorted(p for p in path.rglob('*') if p.is_file() and (p.suffix.lower() in exts or p.name.endswith('_c')))
 
 def detect_kind(p: Path):

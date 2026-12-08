@@ -53,6 +53,18 @@ def discover_inputs(path: Path):
     exts={'.vmap','.vmap_c','.dmx','.fbx','.obj','.gltf','.glb','.ply','.stl'}
     return sorted(p for p in path.rglob('*') if p.is_file() and (p.suffix.lower() in exts or p.name.endswith('_c')))
 
+def filter_project_inputs(path: Path, files: list[Path]) -> list[Path]:
+    """Avoid processing model sidecars twice when a VMAP drives the project conversion.
+
+    In a project-folder run, referenced DMX/FBX assets are resolved and compiled by
+    the VMAP model-instance pipeline. They should only be treated as standalone
+    conversion inputs when no editable VMAP is present.
+    """
+    if path.is_dir() and any(detect_kind(item) == 'editable_vmap' for item in files):
+        return [item for item in files if detect_kind(item) != 'model_source']
+    return files
+
+
 def detect_kind(p: Path):
     n=p.name.lower()
     if n.endswith('.vmap_c'): return 'compiled_vmap'
@@ -325,8 +337,8 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
     progress(f'Input: {input_path}')
     progress(f'Output: {output_dir}')
     progress('Discovering supported map, mesh, and asset files…')
-    found=discover_inputs(input_path)
-    progress(f'Discovery complete: {len(found)} supported file(s) found.')
+    found=filter_project_inputs(input_path, discover_inputs(input_path))
+    progress(f'Discovery complete: {len(found)} conversion input(s) found.')
     report.counts['discovered_files']=len(found)
     if input_path.is_dir() and any(input_path.rglob('*.vmap')):
         try:

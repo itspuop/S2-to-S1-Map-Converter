@@ -367,7 +367,9 @@ def scale_smd_geometry(source_smd, target_smd, scale):
         except ValueError as exc:
             raise ValueError(f"Non-numeric SMD vertex row at line {index + 1}") from exc
         px, py, pz = px * sx, py * sy, pz * sz
+        px, py, pz = (0.0 if abs(value) < 1e-12 else value for value in (px, py, pz))
         nx, ny, nz = nx / sx, ny / sy, nz / sz
+        nx, ny, nz = (0.0 if abs(value) < 1e-12 else value for value in (nx, ny, nz))
         length = math.sqrt(nx * nx + ny * ny + nz * nz)
         if length > 1e-12:
             nx, ny, nz = nx / length, ny / length, nz / length

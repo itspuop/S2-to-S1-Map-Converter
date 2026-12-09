@@ -22,11 +22,17 @@ installed Blender Source Tools and Counter-Strike: Source compiler:
 
 ### Configure the model toolchain
 
-In the GUI, browse to:
+The converter attempts to locate Blender automatically from the configured path,
+the `BLENDER_EXECUTABLE` environment variable, `PATH`, common Windows install
+folders, and Windows uninstall registry entries. The detected executable is shown
+in the GUI and remains editable through **Browse…**. If Blender is installed in a
+nonstandard location and is not found, select `blender.exe` manually or set
+`BLENDER_EXECUTABLE` to its full path.
 
-1. `Blender.exe` (Blender 5.0.1 was used for development).
-2. The Counter-Strike: Source-compatible `studiomdl.exe`.
-3. The CS:S game folder containing `gameinfo.txt` (commonly the `cstrike`
+In the GUI, configure:
+
+1. The Counter-Strike: Source-compatible `studiomdl.exe`.
+2. The CS:S game folder containing `gameinfo.txt` (commonly the `cstrike`
    directory, not the parent Steam common folder).
 
 The model pipeline is optional. If paths are omitted, the converter still writes
@@ -47,9 +53,9 @@ names before compiling.
 The model pipeline is now integrated with the VMAP brush exporter described below.
 Model prop positions and angles are currently passed through unchanged; compare
 representative placements in Hammer before treating the coordinate/rotation
-mapping as certified. Non-unit model scales are skipped rather than written to
-unsupported CS:S prop scale keys; per-scale baked model variants remain future
-work. VMAT-to-VMT and Source 2 entity/I/O conversion are now partially implemented;
+mapping as certified. Non-unit model scales are baked into per-scale SMD/model variants rather than
+written to unsupported CS:S prop scale keys. Mirrored variants reverse triangle
+winding to preserve face orientation. VMAT-to-VMT and Source 2 entity/I/O conversion are now partially implemented;
 see the material/entity section below for current coverage and limitations.
 
 ## v0.9 development: integrated VMAP brushes and model props

@@ -199,6 +199,8 @@ def _convert_texture(source_ref: str, source_root: Path, output_root: Path,
         return False
     target = output_root / (rel + ".vtf")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
+        return True
     if source.suffix.lower() == ".vtex":
         try:
             vtex_text = source.read_text(encoding="utf-8-sig", errors="replace")

@@ -112,8 +112,19 @@ def _truth(value: Any) -> str:
     return "1" if value in {"1", "true", "yes", "on"} else "0" if value in {"0", "false", "no", "off"} else str(value)
 
 def _texture_reference(value: Any) -> str:
-    path = str(value).strip().replace("\\", "/").strip('"')
+    # VMAT vector/color parameters sometimes arrive as strings. They are values,
+    # not asset paths, and must never be sent to the texture resolver.
+    if not isinstance(value, str):
+        return ""
+    path = value.strip().replace("\\", "/").strip('"')
+    if not path or path.startswith("[") or path.endswith("]"):
+        return ""
+    numeric_vector = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)){0,3}"
+    if re.fullmatch(numeric_vector, path):
+        return ""
     path = re.sub(r"(?i)^(resource:|file:)", "", path).strip('"')
+    if not path or path.startswith("[") or path.endswith("]"):
+        return ""
     path = re.sub(r"(?i)^materials/", "", path)
     path = re.sub(r"(?i)\.(vtex|vtex_c|tga|png|jpg|jpeg|psd|vtf)$", "", path)
     return path.strip("/")
@@ -284,7 +295,7 @@ def convert_vmat_file(vmat_path: Path, materials_root: Path, output_root: Path,
             tex = _texture_reference(value)
             if tex:
                 params[_TEXTURE_KEYS[low]] = "s2_import/" + tex
-                texture_values.append(str(value))
+                texture_values.append(value)
         elif low in _SCALAR_KEYS:
             params[_SCALAR_KEYS[low]] = _truth(value)
         elif low in _BOOL_KEYS:
@@ -300,7 +311,7 @@ def convert_vmat_file(vmat_path: Path, materials_root: Path, output_root: Path,
             tex = _texture_reference(parameter_value)
             if tex:
                 params[_TEXTURE_KEYS[low]] = "s2_import/" + tex
-                texture_values.append(str(parameter_value))
+                texture_values.append(parameter_value)
         elif low in _SCALAR_KEYS:
             params[_SCALAR_KEYS[low]] = _truth(parameter_value)
         elif low in _BOOL_KEYS:

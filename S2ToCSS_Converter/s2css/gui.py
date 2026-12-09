@@ -28,7 +28,7 @@ class App:
         self.log=tk.Text(frame,wrap='word',height=22); self.log.pack(fill='both',expand=True)
         detected_blender = self.blender.get()
         if detected_blender:
-            self.log.insert('end',f'Auto-detected Blender: {detected_blender}\\n')
+            self.log.insert('end',f'Auto-detected Blender: {detected_blender}\n')
         self.log.insert('end','Ready. Choose a single VMAP file or use Select project folder for an entire asset tree.\n\nLive progress will appear here and in the command window. Current stages: native binary-DMX v9 parsing, model/material inventory, optional Blender Source Tools FBX/DMX → SMD/QC export, CS:S studiomdl compilation, compiled model staging, model prop entity VMF output, geometry-export handling, loose texture conversion, and reports. Configure Blender, studiomdl, and the CS:S game folder to enable automatic model conversion. Validated convex CMapMesh brush export is enabled; unsupported/complex meshes are skipped with reasons in the mesh report.\n')
     def _inputrow(self,parent):
         row=ttk.Frame(parent); row.pack(fill='x',pady=4)

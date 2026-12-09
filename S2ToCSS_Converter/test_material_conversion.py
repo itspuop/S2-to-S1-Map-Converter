@@ -1,4 +1,6 @@
 import unittest
+import unittest.mock
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -179,6 +181,38 @@ class MaterialConversionTests(unittest.TestCase):
             self.assertEqual(result["converted_count"], 1)
             self.assertFalse(any("Missing texture source" in warning for warning in result["warnings"]))
             self.assertFalse((out / "0.000000 0.000000 0.000000 0.000000.vtf").exists())
+
+
+    def test_invalid_one_pixel_default_normal_uses_4x4_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "materials"
+            out = Path(tmp) / "out" / "materials" / "s2_import"
+            (root / "test").mkdir(parents=True)
+            vmat = root / "test" / "normal.vmat"
+            vmat.write_text('''{ m_shaderName = "csgo_complex.vfx"
+                m_textureParams = [ { m_name = "g_tNormal" m_pValue = resource:"materials/test/default_normal.tga" } ]
+            }''', encoding="utf-8")
+            source = root / "test" / "default_normal.tga"
+            source.write_bytes(bytes(18))
+            vtfcmd = Path(tmp) / "VTFCmd.exe"
+            vtfcmd.write_bytes(b"stub")
+
+            def fake_vtfcmd(args, **kwargs):
+                source_arg = Path(args[args.index("-file") + 1])
+                output_dir = Path(args[args.index("-output") + 1])
+                if source_arg.name == "default_normal.tga":
+                    return subprocess.CompletedProcess(args, 1, "", "Width must be a power of two or multiple of four")
+                tga = source_arg.read_bytes()
+                self.assertEqual(int.from_bytes(tga[12:14], "little"), 4)
+                self.assertEqual(int.from_bytes(tga[14:16], "little"), 4)
+                generated = output_dir / (source_arg.stem + ".vtf")
+                generated.write_bytes(b"valid-vtf")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with unittest.mock.patch("s2css.materials.subprocess.run", side_effect=fake_vtfcmd):
+                result = convert_vmat_references(["materials/test/normal.vmat"], root, out, str(vtfcmd))
+            self.assertTrue((out / "test" / "default_normal.vtf").is_file())
+            self.assertTrue(any("4x4 flat-normal fallback" in warning for warning in result["warnings"]))
 
 if __name__ == "__main__":
     unittest.main()

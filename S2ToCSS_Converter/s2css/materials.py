@@ -112,8 +112,19 @@ def _truth(value: Any) -> str:
     return "1" if value in {"1", "true", "yes", "on"} else "0" if value in {"0", "false", "no", "off"} else str(value)
 
 def _texture_reference(value: Any) -> str:
-    path = str(value).strip().replace("\\", "/").strip('"')
+    # VMAT vector/color parameters sometimes arrive as strings. They are values,
+    # not asset paths, and must never be sent to the texture resolver.
+    if not isinstance(value, str):
+        return ""
+    path = value.strip().replace("\\", "/").strip('"')
+    if not path or path.startswith("[") or path.endswith("]"):
+        return ""
+    numeric_vector = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)){0,3}"
+    if re.fullmatch(numeric_vector, path):
+        return ""
     path = re.sub(r"(?i)^(resource:|file:)", "", path).strip('"')
+    if not path or path.startswith("[") or path.endswith("]"):
+        return ""
     path = re.sub(r"(?i)^materials/", "", path)
     path = re.sub(r"(?i)\.(vtex|vtex_c|tga|png|jpg|jpeg|psd|vtf)$", "", path)
     return path.strip("/")
@@ -188,6 +199,8 @@ def _convert_texture(source_ref: str, source_root: Path, output_root: Path,
         return False
     target = output_root / (rel + ".vtf")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
+        return True
     if source.suffix.lower() == ".vtex":
         try:
             vtex_text = source.read_text(encoding="utf-8-sig", errors="replace")
@@ -237,7 +250,34 @@ def _convert_texture(source_ref: str, source_root: Path, output_root: Path,
                               capture_output=True, text=True, check=False)
         generated = target.parent / (source.stem + ".vtf")
         if proc.returncode != 0 or not generated.is_file():
-            warnings.append(f"VTFCmd failed for {source}: {(proc.stderr or proc.stdout)[-500:]}")
+            failure = (proc.stderr or proc.stdout or "")[-500:]
+            # The stock one-pixel default normal is rejected by some VTFCmd builds.
+            # Substitute a valid 4x4 flat tangent-space normal only for that known asset.
+            if source.name.lower() == "default_normal.tga":
+                fallback_source = target.parent / (source.stem + "_4x4_fallback.tga")
+                header = bytearray(18)
+                header[2] = 2  # uncompressed true-color TGA
+                header[12:14] = (4).to_bytes(2, "little")
+                header[14:16] = (4).to_bytes(2, "little")
+                header[16] = 32
+                header[17] = 0x28  # 8-bit alpha, top-left origin
+                pixel = bytes((255, 128, 128, 255))  # BGRA: flat +Z normal
+                fallback_source.write_bytes(bytes(header) + pixel * 16)
+                retry = subprocess.run(
+                    [vtfcmd, "-file", str(fallback_source), "-output", str(target.parent)],
+                    capture_output=True, text=True, check=False,
+                )
+                fallback_vtf = target.parent / (fallback_source.stem + ".vtf")
+                if retry.returncode == 0 and fallback_vtf.is_file():
+                    fallback_vtf.replace(target)
+                    warnings.append("Replaced invalid 1x1 default_normal.tga with a generated 4x4 flat-normal fallback for VTF compilation.")
+                    fallback_source.unlink(missing_ok=True)
+                    return target.is_file()
+                retry_failure = (retry.stderr or retry.stdout or "")[-500:]
+                warnings.append(f"VTFCmd failed for {source} and its 4x4 fallback: {retry_failure or failure}")
+                fallback_source.unlink(missing_ok=True)
+                return False
+            warnings.append(f"VTFCmd failed for {source}: {failure}")
             return False
         if generated != target and generated.exists(): generated.replace(target)
         return target.is_file()
@@ -284,7 +324,7 @@ def convert_vmat_file(vmat_path: Path, materials_root: Path, output_root: Path,
             tex = _texture_reference(value)
             if tex:
                 params[_TEXTURE_KEYS[low]] = "s2_import/" + tex
-                texture_values.append(str(value))
+                texture_values.append(value)
         elif low in _SCALAR_KEYS:
             params[_SCALAR_KEYS[low]] = _truth(value)
         elif low in _BOOL_KEYS:
@@ -300,7 +340,7 @@ def convert_vmat_file(vmat_path: Path, materials_root: Path, output_root: Path,
             tex = _texture_reference(parameter_value)
             if tex:
                 params[_TEXTURE_KEYS[low]] = "s2_import/" + tex
-                texture_values.append(str(parameter_value))
+                texture_values.append(parameter_value)
         elif low in _SCALAR_KEYS:
             params[_SCALAR_KEYS[low]] = _truth(parameter_value)
         elif low in _BOOL_KEYS:

@@ -13,6 +13,79 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Iterable
 
+def resolve_blender_executable(configured: str | Path | None = None) -> str:
+    """Resolve Blender from an explicit path, environment, PATH, or common installs."""
+    import os
+    import re
+    configured_text = str(configured or "").strip().strip('"')
+    if configured_text and Path(configured_text).is_file():
+        return str(Path(configured_text).resolve())
+
+    candidates: list[Path] = []
+    env_path = os.environ.get("BLENDER_EXECUTABLE", "").strip().strip('"')
+    if env_path:
+        candidates.append(Path(env_path))
+    on_path = shutil.which("blender") or shutil.which("blender.exe")
+    if on_path:
+        candidates.append(Path(on_path))
+
+    if os.name == "nt":
+        roots = []
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            value = os.environ.get(variable)
+            if value:
+                roots.append(Path(value))
+        for root in roots:
+            candidates.extend(root.glob("Blender Foundation/Blender*/blender.exe"))
+            candidates.extend(root.glob("Programs/Blender Foundation/Blender*/blender.exe"))
+        try:
+            import winreg
+            uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(hive, uninstall) as key:
+                        for index in range(winreg.QueryInfoKey(key)[0]):
+                            try:
+                                subkey_name = winreg.EnumKey(key, index)
+                                with winreg.OpenKey(key, subkey_name) as subkey:
+                                    display = str(winreg.QueryValueEx(subkey, "DisplayName")[0])
+                                    install = str(winreg.QueryValueEx(subkey, "InstallLocation")[0])
+                                if "blender" in display.lower() and install:
+                                    candidates.extend((Path(install) / "blender.exe",
+                                                       Path(install) / "Blender" / "blender.exe"))
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+    else:
+        candidates.extend(Path(path) for path in (
+            "/usr/bin/blender", "/usr/local/bin/blender",
+            "/Applications/Blender.app/Contents/MacOS/Blender",
+        ))
+
+    valid = []
+    seen = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+            if resolved.is_file() and str(resolved).casefold() not in seen:
+                seen.add(str(resolved).casefold())
+                valid.append(resolved)
+        except OSError:
+            continue
+    if not valid:
+        return ""
+
+    def version_key(path: Path):
+        matches = re.findall(r"\d+(?:\.\d+)*", str(path.parent))
+        version = tuple(int(part) for part in matches[-1].split(".")) if matches else ()
+        return (version, str(path).casefold())
+
+    return str(max(valid, key=version_key))
+
+
 SUPPORTED_SOURCE_EXTENSIONS = (".dmx", ".fbx")
 SUPPORTED_PROP_CLASSES = {"prop_static", "prop_dynamic", "prop_dynamic_override", "prop_physics", "prop_physics_override", "prop_physics_multiplayer"}
 
@@ -264,12 +337,15 @@ def scale_variant_key(scale):
 
 
 def scale_smd_geometry(source_smd, target_smd, scale):
-    """Bake non-uniform/negative scale into SMD vertex positions and normals."""
+    """Bake scale into SMD vertices and preserve triangle facing for mirrored variants."""
     import math
     source, target = Path(source_smd), Path(target_smd)
+    sx, sy, sz = scale
+    mirrored = (sx * sy * sz) < 0
     lines = source.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     in_triangles = False
     triangle_row = 0
+    vertex_line_indices = []
     for index, line in enumerate(lines):
         stripped = line.strip()
         if stripped.lower() == "triangles":
@@ -281,6 +357,7 @@ def scale_smd_geometry(source_smd, target_smd, scale):
             break
         if triangle_row == 0:
             triangle_row = 1
+            vertex_line_indices = []
             continue
         parts = stripped.split()
         if len(parts) < 9:
@@ -289,18 +366,31 @@ def scale_smd_geometry(source_smd, target_smd, scale):
             px, py, pz, nx, ny, nz, u, v = [float(value) for value in parts[1:9]]
         except ValueError as exc:
             raise ValueError(f"Non-numeric SMD vertex row at line {index + 1}") from exc
-        sx, sy, sz = scale
         px, py, pz = px * sx, py * sy, pz * sz
+        px, py, pz = (0.0 if abs(value) < 1e-12 else value for value in (px, py, pz))
         nx, ny, nz = nx / sx, ny / sy, nz / sz
+        nx, ny, nz = (0.0 if abs(value) < 1e-12 else value for value in (nx, ny, nz))
         length = math.sqrt(nx * nx + ny * ny + nz * nz)
         if length > 1e-12:
             nx, ny, nz = nx / length, ny / length, nz / length
         parts[1:9] = [f"{value:.9g}" for value in (px, py, pz, nx, ny, nz, u, v)]
         lines[index] = " ".join(parts)
-        triangle_row = (triangle_row + 1) % 4
+        vertex_line_indices.append(index)
+        triangle_row += 1
+        if triangle_row == 4:
+            if mirrored:
+                # A negative determinant reverses geometric orientation. Swap the
+                # final two vertices so the transformed face winding still matches
+                # the inverse-transpose transformed normals.
+                lines[vertex_line_indices[1]], lines[vertex_line_indices[2]] = (
+                    lines[vertex_line_indices[2]], lines[vertex_line_indices[1]]
+                )
+            triangle_row = 0
+            vertex_line_indices = []
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
+
 
 def process_model_instances(
     project_root: str | Path,
@@ -313,7 +403,7 @@ def process_model_instances(
     """Resolve, export and compile unique referenced models; return model-path mappings."""
     root, out = Path(project_root), Path(output_dir)
     tools = toolchain or {}
-    blender = str(tools.get("blender", "")).strip()
+    blender = resolve_blender_executable(tools.get("blender", ""))
     game_dir = str(tools.get("game_dir", "")).strip()
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     rows = list(rows)
@@ -426,7 +516,7 @@ def process_geometry_mesh_models(
     """Turn failed brush candidates into compiled static props using Blender-generated SMD."""
     out = Path(output_dir)
     tools = toolchain or {}
-    blender = str(tools.get("blender", "")).strip()
+    blender = resolve_blender_executable(tools.get("blender", ""))
     game_dir = str(tools.get("game_dir", "")).strip()
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     source_root = out / "models" / "s2_import"

@@ -2,12 +2,13 @@ import threading, tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 from .core import run_conversion
+from .model_pipeline import resolve_blender_executable
 
 class App:
     def __init__(self, root):
         self.root=root; root.title('S2ToCSS v0.9 — Source 2 to Counter-Strike: Source'); root.geometry('1050x820'); root.minsize(850,650)
         self.src=tk.StringVar(); self.out=tk.StringVar(value=str(Path.cwd()/'converted_css'))
-        self.vtfcmd=tk.StringVar(); self.blender=tk.StringVar(); self.studiomdl=tk.StringVar(); self.game_dir=tk.StringVar(); self.materials_root=tk.StringVar(); self.material_map=tk.StringVar(); self.status=tk.StringVar(value='Ready')
+        self.vtfcmd=tk.StringVar(); self.blender=tk.StringVar(value=resolve_blender_executable()); self.studiomdl=tk.StringVar(); self.game_dir=tk.StringVar(); self.materials_root=tk.StringVar(); self.material_map=tk.StringVar(); self.status=tk.StringVar(value='Ready')
         frame=ttk.Frame(root,padding=14); frame.pack(fill='both',expand=True)
         ttk.Label(frame,text='Source 2 → Counter-Strike: Source  |  v0.9',font=('Segoe UI',16,'bold')).pack(anchor='w')
         ttk.Label(frame,text='Native editable-VMAP parsing • transform inventory • VMF/material workflow • batch reports').pack(anchor='w',pady=(2,12))
@@ -25,6 +26,9 @@ class App:
         ttk.Button(buttons,text='About limitations',command=self.about).pack(side='left')
         ttk.Label(frame,textvariable=self.status).pack(anchor='w',pady=(0,5))
         self.log=tk.Text(frame,wrap='word',height=22); self.log.pack(fill='both',expand=True)
+        detected_blender = self.blender.get()
+        if detected_blender:
+            self.log.insert('end',f'Auto-detected Blender: {detected_blender}\n')
         self.log.insert('end','Ready. Choose a single VMAP file or use Select project folder for an entire asset tree.\n\nLive progress will appear here and in the command window. Current stages: native binary-DMX v9 parsing, model/material inventory, optional Blender Source Tools FBX/DMX → SMD/QC export, CS:S studiomdl compilation, compiled model staging, model prop entity VMF output, geometry-export handling, loose texture conversion, and reports. Configure Blender, studiomdl, and the CS:S game folder to enable automatic model conversion. Validated convex CMapMesh brush export is enabled; unsupported/complex meshes are skipped with reasons in the mesh report.\n')
     def _inputrow(self,parent):
         row=ttk.Frame(parent); row.pack(fill='x',pady=4)

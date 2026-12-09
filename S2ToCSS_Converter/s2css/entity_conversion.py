@@ -40,14 +40,17 @@ def _norm_key(key: str) -> str:
 
 def _find_connections(value: Any):
     found = []
+    output_keys = {"output", "outputname", "m_outputname", "m_output", "event", "m_event"}
+    target_keys = {"target", "targetname", "m_targetname", "m_target", "targetentity", "m_targetentity"}
+    input_keys = {"input", "inputname", "m_inputname", "m_input"}
     def visit(node):
         if isinstance(node, dict):
             attrs = node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
             merged = dict(attrs)
             merged.update(node)
             lowered = {str(k).lower(): v for k, v in merged.items()}
-            if any(k in lowered for k in ("output", "outputname", "m_outputname")) and any(
-                k in lowered for k in ("target", "targetname", "m_targetname", "m_target", "input", "inputname", "m_inputname")
+            if output_keys.intersection(lowered) and (
+                target_keys.intersection(lowered) or input_keys.intersection(lowered)
             ):
                 found.append(merged)
                 return
@@ -68,9 +71,7 @@ def _find_connections(value: Any):
                         mapped = dict(child)
                         mapped.setdefault("output", output_key)
                         lowered_child = {str(k).lower() for k in mapped}
-                        if any(k in lowered_child for k in ("target", "targetname", "m_targetname", "m_target")) and any(
-                            k in lowered_child for k in ("input", "inputname", "m_inputname")
-                        ):
+                        if target_keys.intersection(lowered_child) and input_keys.intersection(lowered_child):
                             found.append(mapped)
                         else:
                             visit(child)
@@ -86,30 +87,68 @@ def _find_connections(value: Any):
                                         "delay": parts[3].strip() if len(parts) > 3 else "0",
                                         "times_to_fire": parts[4].strip() if len(parts) > 4 else "-1",
                                     })
-                            elif isinstance(item, (dict, list)): visit(item)
+                            elif isinstance(item, (dict, list)):
+                                visit(item)
                 elif isinstance(child, (dict, list)):
                     visit(child)
         elif isinstance(node, list):
-            for child in node: visit(child)
+            for child in node:
+                visit(child)
     visit(value)
     return found
 
+
+
+def _connection_text(value: Any, aliases: set[str], depth: int = 0) -> str | None:
+    if depth > 8:
+        return None
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        return str(value).strip() or None
+    if isinstance(value, dict):
+        lowered = {str(key).lower(): child for key, child in value.items()}
+        for alias in aliases:
+            if alias in lowered:
+                rendered = _connection_text(lowered[alias], aliases, depth + 1)
+                if rendered:
+                    return rendered
+        # Resolved DMX element references carry their fields under attributes.
+        for nested_key in ("attributes", "entity_properties", "properties"):
+            nested = lowered.get(nested_key)
+            if isinstance(nested, (dict, list)):
+                rendered = _connection_text(nested, aliases, depth + 1)
+                if rendered:
+                    return rendered
+        for nested in value.values():
+            if isinstance(nested, (dict, list)):
+                rendered = _connection_text(nested, aliases, depth + 1)
+                if rendered:
+                    return rendered
+    elif isinstance(value, list):
+        for nested in value:
+            rendered = _connection_text(nested, aliases, depth + 1)
+            if rendered:
+                return rendered
+    return None
+
+
 def _connection_fields(record: dict) -> dict | None:
     low = {str(k).lower(): v for k, v in record.items()}
-    def get(*keys, default=""):
-        for key in keys:
-            if key in low: return low[key]
-        return default
-    output = get("output", "outputname", "m_outputname")
-    target = get("target", "targetname", "m_targetname", "m_target")
-    input_name = get("input", "inputname", "m_inputname")
-    if not all(isinstance(x, str) and x.strip() for x in (output, target, input_name)): return None
-    parameter = get("parameter", "param", "m_parameter", "parameteroverride", "m_overrideparam")
-    delay = get("delay", "m_delay", "m_fldelay", default=0)
-    times = get("times_to_fire", "timesfired", "m_times_to_fire", "m_ntimestofire", default=-1)
+    output = _connection_text(low.get("output", low.get("outputname", low.get("m_outputname", low.get("m_output", low.get("event", low.get("m_event")))))),
+                              {"output", "outputname", "m_outputname", "m_output", "event", "m_event"})
+    target = _connection_text(low.get("target", low.get("targetname", low.get("m_targetname", low.get("m_target", low.get("targetentity", low.get("m_targetentity")))))),
+                              {"target", "targetname", "m_targetname", "m_target", "targetentity", "m_targetentity"})
+    input_name = _connection_text(low.get("input", low.get("inputname", low.get("m_inputname", low.get("m_input")))),
+                                  {"input", "inputname", "m_inputname", "m_input"})
+    if not all(isinstance(x, str) and x.strip() for x in (output, target, input_name)):
+        return None
+    parameter = low.get("parameter", low.get("param", low.get("m_parameter", low.get("parameteroverride", low.get("m_overrideparam", low.get("m_param", ""))))))
+    delay = low.get("delay", low.get("m_delay", low.get("m_fldelay", 0)))
+    times = low.get("times_to_fire", low.get("timesfired", low.get("m_times_to_fire", low.get("m_ntimestofire", low.get("m_nfirecount", -1)))))
     return {"output": output, "target": target, "input": input_name,
             "parameter": _scalar(parameter) or "", "delay": _scalar(delay) or "0",
             "times": _scalar(times) or "-1"}
+
+
 
 
 def _source1_light_keyvalues(source_class: str, props: dict) -> tuple[dict, list[str]]:
@@ -183,7 +222,8 @@ def build_entity_conversion(records: list[dict], substitutions: dict[str, str] |
         if isinstance(node_attrs, dict):
             # Node-level properties can contain outputs/connections on some VMAP versions.
             for key, value in node_attrs.items():
-                if key not in props and key.lower() in {"connections", "outputs", "m_connections", "outputconnections"}:
+                lowered_key = str(key).lower()
+                if key not in props and ("connection" in lowered_key or "output" in lowered_key):
                     props[key] = value
         lowered_props = {str(k).lower(): v for k, v in props.items()}
         raw_class = lowered_props.get("classname", lowered_props.get("m_classname", ""))

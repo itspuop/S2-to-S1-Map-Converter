@@ -1,4 +1,5 @@
 import tempfile
+import unittest.mock
 import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -12,6 +13,8 @@ from s2css.model_pipeline import (
     safe_name,
     write_qc,
     resolve_studiomdl_executable,
+    resolve_blender_executable,
+    scale_smd_geometry,
 )
 
 from s2css.blender_export import blender_compatible_dmx_bytes, normalize_smd_material_paths
@@ -217,6 +220,39 @@ class ModelPipelineTests(unittest.TestCase):
             self.assertTrue(any("non-numeric value" in warning for warning in result["warnings"]))
             self.assertEqual(len(result["models"]), 1)
 
+
+
+    def test_blender_executable_is_detected_from_environment(self):
+        with TemporaryDirectory() as tmp:
+            blender = Path(tmp) / "blender.exe"
+            blender.write_bytes(b"test executable")
+            with unittest.mock.patch.dict("os.environ", {"BLENDER_EXECUTABLE": str(blender)}):
+                self.assertEqual(resolve_blender_executable(), str(blender.resolve()))
+
+    def test_explicit_blender_path_takes_precedence(self):
+        with TemporaryDirectory() as tmp:
+            blender = Path(tmp) / "blender.exe"
+            blender.write_bytes(b"test executable")
+            self.assertEqual(resolve_blender_executable(blender), str(blender.resolve()))
+
+
+    def test_negative_scale_reverses_smd_triangle_winding(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.smd"
+            target = root / "mirrored.smd"
+            source.write_text(
+                "version 1\ntriangles\nmaterial.vmt\n"
+                "0 0 0 0 0 1 0 0 0 1\n"
+                "0 1 0 0 0 1 1 0 0 1\n"
+                "0 0 1 0 0 1 0 1 0 1\nend\n",
+                encoding="utf-8",
+            )
+            scale_smd_geometry(source, target, (-1.0, 1.0, 1.0))
+            rows = target.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(rows[3].split()[1:4], ["0", "0", "0"])
+            self.assertEqual(rows[4].split()[1:4], ["0", "1", "0"])
+            self.assertEqual(rows[5].split()[1:4], ["-1", "0", "0"])
 
 if __name__ == "__main__":
     unittest.main()

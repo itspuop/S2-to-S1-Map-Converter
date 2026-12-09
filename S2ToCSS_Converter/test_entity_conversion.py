@@ -121,5 +121,28 @@ class EntityConversionTests(unittest.TestCase):
         self.assertEqual(result["model_prop_connection_count"], 1)
         self.assertEqual(len(result["unresolved_connections"]), 1)
 
+
+    def test_resolves_target_entity_reference_in_connection(self):
+        result = build_entity_conversion([{
+            "index": 44, "class": "CMapEntity",
+            "entity_properties": {"classname": "logic_relay", "targetname": "relay_start"},
+            "entity_node_attributes": {"connections": [{
+                "type": "DmeConnection",
+                "attributes": {
+                    "m_outputName": "OnTrigger",
+                    "m_target": {"type": "CMapEntity", "attributes": {
+                        "entity_properties": {"targetname": "door_1"}
+                    }},
+                    "m_input": "Open",
+                    "m_delay": 0.25,
+                },
+            }]},
+        }])
+        self.assertEqual(result["connection_count"], 1)
+        connection = result["entities"][0]["__connections__"][0]
+        self.assertEqual(connection["target"], "door_1")
+        self.assertEqual(connection["input"], "Open")
+        self.assertEqual(connection["delay"], "0.25")
+
 if __name__ == "__main__":
     unittest.main()

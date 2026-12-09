@@ -248,7 +248,34 @@ def _convert_texture(source_ref: str, source_root: Path, output_root: Path,
                               capture_output=True, text=True, check=False)
         generated = target.parent / (source.stem + ".vtf")
         if proc.returncode != 0 or not generated.is_file():
-            warnings.append(f"VTFCmd failed for {source}: {(proc.stderr or proc.stdout)[-500:]}")
+            failure = (proc.stderr or proc.stdout or "")[-500:]
+            # The stock one-pixel default normal is rejected by some VTFCmd builds.
+            # Substitute a valid 4x4 flat tangent-space normal only for that known asset.
+            if source.name.lower() == "default_normal.tga":
+                fallback_source = target.parent / (source.stem + "_4x4_fallback.tga")
+                header = bytearray(18)
+                header[2] = 2  # uncompressed true-color TGA
+                header[12:14] = (4).to_bytes(2, "little")
+                header[14:16] = (4).to_bytes(2, "little")
+                header[16] = 32
+                header[17] = 0x28  # 8-bit alpha, top-left origin
+                pixel = bytes((255, 128, 128, 255))  # BGRA: flat +Z normal
+                fallback_source.write_bytes(bytes(header) + pixel * 16)
+                retry = subprocess.run(
+                    [vtfcmd, "-file", str(fallback_source), "-output", str(target.parent)],
+                    capture_output=True, text=True, check=False,
+                )
+                fallback_vtf = target.parent / (fallback_source.stem + ".vtf")
+                if retry.returncode == 0 and fallback_vtf.is_file():
+                    fallback_vtf.replace(target)
+                    warnings.append("Replaced invalid 1x1 default_normal.tga with a generated 4x4 flat-normal fallback for VTF compilation.")
+                    fallback_source.unlink(missing_ok=True)
+                    return target.is_file()
+                retry_failure = (retry.stderr or retry.stdout or "")[-500:]
+                warnings.append(f"VTFCmd failed for {source} and its 4x4 fallback: {retry_failure or failure}")
+                fallback_source.unlink(missing_ok=True)
+                return False
+            warnings.append(f"VTFCmd failed for {source}: {failure}")
             return False
         if generated != target and generated.exists(): generated.replace(target)
         return target.is_file()

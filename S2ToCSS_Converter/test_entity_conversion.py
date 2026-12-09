@@ -144,5 +144,19 @@ class EntityConversionTests(unittest.TestCase):
         self.assertEqual(connection["input"], "Open")
         self.assertEqual(connection["delay"], "0.25")
 
+
+    def test_merges_variant_node_level_output_connection_attribute_names(self):
+        result = build_entity_conversion([{
+            "index": 45, "class": "CMapEntity",
+            "entity_properties": {"classname": "logic_relay", "targetname": "relay_a"},
+            "entity_node_attributes": {
+                "m_OutputConnections": [{
+                    "m_Output": "OnTrigger", "m_Target": "door_a", "m_Input": "Open"
+                }]
+            },
+        }])
+        self.assertEqual(result["connection_count"], 1)
+        self.assertEqual(result["entities"][0]["__connections__"][0]["target"], "door_a")
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,79 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Iterable
 
+def resolve_blender_executable(configured: str | Path | None = None) -> str:
+    """Resolve Blender from an explicit path, environment, PATH, or common installs."""
+    import os
+    import re
+    configured_text = str(configured or "").strip().strip('"')
+    if configured_text and Path(configured_text).is_file():
+        return str(Path(configured_text).resolve())
+
+    candidates: list[Path] = []
+    env_path = os.environ.get("BLENDER_EXECUTABLE", "").strip().strip('"')
+    if env_path:
+        candidates.append(Path(env_path))
+    on_path = shutil.which("blender") or shutil.which("blender.exe")
+    if on_path:
+        candidates.append(Path(on_path))
+
+    if os.name == "nt":
+        roots = []
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            value = os.environ.get(variable)
+            if value:
+                roots.append(Path(value))
+        for root in roots:
+            candidates.extend(root.glob("Blender Foundation/Blender*/blender.exe"))
+            candidates.extend(root.glob("Programs/Blender Foundation/Blender*/blender.exe"))
+        try:
+            import winreg
+            uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(hive, uninstall) as key:
+                        for index in range(winreg.QueryInfoKey(key)[0]):
+                            try:
+                                subkey_name = winreg.EnumKey(key, index)
+                                with winreg.OpenKey(key, subkey_name) as subkey:
+                                    display = str(winreg.QueryValueEx(subkey, "DisplayName")[0])
+                                    install = str(winreg.QueryValueEx(subkey, "InstallLocation")[0])
+                                if "blender" in display.lower() and install:
+                                    candidates.extend((Path(install) / "blender.exe",
+                                                       Path(install) / "Blender" / "blender.exe"))
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+    else:
+        candidates.extend(Path(path) for path in (
+            "/usr/bin/blender", "/usr/local/bin/blender",
+            "/Applications/Blender.app/Contents/MacOS/Blender",
+        ))
+
+    valid = []
+    seen = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+            if resolved.is_file() and str(resolved).casefold() not in seen:
+                seen.add(str(resolved).casefold())
+                valid.append(resolved)
+        except OSError:
+            continue
+    if not valid:
+        return ""
+
+    def version_key(path: Path):
+        matches = re.findall(r"\d+(?:\.\d+)*", str(path.parent))
+        version = tuple(int(part) for part in matches[-1].split(".")) if matches else ()
+        return (version, str(path).casefold())
+
+    return str(max(valid, key=version_key))
+
+
 SUPPORTED_SOURCE_EXTENSIONS = (".dmx", ".fbx")
 SUPPORTED_PROP_CLASSES = {"prop_static", "prop_dynamic", "prop_dynamic_override", "prop_physics", "prop_physics_override", "prop_physics_multiplayer"}
 
@@ -313,7 +386,7 @@ def process_model_instances(
     """Resolve, export and compile unique referenced models; return model-path mappings."""
     root, out = Path(project_root), Path(output_dir)
     tools = toolchain or {}
-    blender = str(tools.get("blender", "")).strip()
+    blender = resolve_blender_executable(tools.get("blender", ""))
     game_dir = str(tools.get("game_dir", "")).strip()
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     rows = list(rows)

@@ -250,8 +250,9 @@ class ModelPipelineTests(unittest.TestCase):
             )
             scale_smd_geometry(source, target, (-1.0, 1.0, 1.0))
             rows = target.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(rows[3].split()[1:4], ["0", "0", "1"])
-            self.assertEqual(rows[4].split()[1:4], ["-1", "0", "0"])
+            self.assertEqual(rows[3].split()[1:4], ["0", "0", "0"])
+            self.assertEqual(rows[4].split()[1:4], ["0", "1", "0"])
+            self.assertEqual(rows[5].split()[1:4], ["-1", "0", "0"])
 
 if __name__ == "__main__":
     unittest.main()

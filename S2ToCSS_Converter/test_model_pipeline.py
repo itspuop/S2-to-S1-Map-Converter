@@ -242,10 +242,10 @@ class ModelPipelineTests(unittest.TestCase):
             source = root / "source.smd"
             target = root / "mirrored.smd"
             source.write_text(
-                "version 1\\ntriangles\\nmaterial.vmt\\n"
-                "0 0 0 0 0 1 0 0 0 1\\n"
-                "0 1 0 0 0 1 1 0 0 1\\n"
-                "0 0 1 0 0 1 0 1 0 1\\nend\\n",
+                "version 1\ntriangles\nmaterial.vmt\n"
+                "0 0 0 0 0 1 0 0 0 1\n"
+                "0 1 0 0 0 1 1 0 0 1\n"
+                "0 0 1 0 0 1 0 1 0 1\nend\n",
                 encoding="utf-8",
             )
             scale_smd_geometry(source, target, (-1.0, 1.0, 1.0))

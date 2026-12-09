@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from s2css.materials import parse_keyvalues, convert_vmat_references, collect_vmat_references, stage_materials_to_game
+from s2css.materials import parse_keyvalues, convert_vmat_references, collect_vmat_references, stage_materials_to_game, _texture_reference
 
 class MaterialConversionTests(unittest.TestCase):
     def test_stages_generated_materials_into_css_game_directory(self):
@@ -157,6 +157,28 @@ class MaterialConversionTests(unittest.TestCase):
             self.assertIn('"$color" "1 1 1"', vmt_text)
             self.assertTrue((out / "test" / "color.png").is_file())
             self.assertTrue(result["warnings"])
+
+
+    def test_texture_reference_rejects_vector_and_color_literals(self):
+        for value in ("[0.000000 0.000000 0.000000 0.000000]",
+                      "[0.098039 0.098039 0.439216 1.000000]",
+                      "0.1 0.2 0.3 1.0"):
+            self.assertEqual(_texture_reference(value), "")
+        self.assertEqual(_texture_reference('resource:"materials/test/albedo.vtex"'), "test/albedo")
+
+    def test_vmat_vector_string_is_not_resolved_as_texture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "materials"
+            out = Path(tmp) / "out" / "materials" / "s2_import"
+            (root / "test").mkdir(parents=True)
+            vmat = root / "test" / "vector.vmat"
+            vmat.write_text('''{ m_shaderName = "csgo_complex.vfx"
+                m_textureParams = [ { m_name = "g_tColor" m_pValue = "[0.000000 0.000000 0.000000 0.000000]" } ]
+            }''', encoding="utf-8")
+            result = convert_vmat_references(["materials/test/vector.vmat"], root, out)
+            self.assertEqual(result["converted_count"], 1)
+            self.assertFalse(any("Missing texture source" in warning for warning in result["warnings"]))
+            self.assertFalse((out / "0.000000 0.000000 0.000000 0.000000.vtf").exists())
 
 if __name__ == "__main__":
     unittest.main()

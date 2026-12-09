@@ -605,6 +605,7 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                         "source_file": str(vmap_path), "output_vmf": str(output_path),
                         "cmapmesh_count": total, "processed_mesh_count": ordinal,
                         "exported_brush_count": exported, "skipped_mesh_count": skipped,
+                        "model_candidate_count": sum(1 for mesh in results if mesh.get("status") == "model_candidate"),
                         "complete": ordinal == total,
                         "material_policy": "Per-face material slots are read from faceData materialindex streams. Known tool-material equivalents are mapped; other Source 2 materials use generated VMT mappings when supplied by the conversion orchestrator, or TOOLS/TOOLSNODRAW as a fallback.",
                         "material_scan": material_scan,

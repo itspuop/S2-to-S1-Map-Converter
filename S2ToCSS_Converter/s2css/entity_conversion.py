@@ -222,7 +222,8 @@ def build_entity_conversion(records: list[dict], substitutions: dict[str, str] |
         if isinstance(node_attrs, dict):
             # Node-level properties can contain outputs/connections on some VMAP versions.
             for key, value in node_attrs.items():
-                if key not in props and key.lower() in {"connections", "outputs", "m_connections", "outputconnections"}:
+                lowered_key = str(key).lower()
+                if key not in props and ("connection" in lowered_key or "output" in lowered_key):
                     props[key] = value
         lowered_props = {str(k).lower(): v for k, v in props.items()}
         raw_class = lowered_props.get("classname", lowered_props.get("m_classname", ""))

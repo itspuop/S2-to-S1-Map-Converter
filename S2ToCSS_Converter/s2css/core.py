@@ -474,7 +474,7 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
                         )
                         mesh_model_manifest = output_dir / (p.stem + '_mesh_model_pipeline_manifest.json')
                         mesh_model_manifest.write_text(json.dumps(mesh_model_result, indent=2), encoding='utf-8')
-                        report.counts['complex_mesh_model_candidates'] = geometry_result.get('model_candidate_count', 0)
+                        report.counts['complex_mesh_model_candidates'] = sum(\n                            1 for item in geometry_result.get('meshes', [])\n                            if item.get('status') == 'model_candidate'\n                        )
                         report.counts['complex_mesh_models_compiled'] = sum(
                             1 for item in mesh_model_result.get('models', []) if item.get('status') == 'compiled'
                         )

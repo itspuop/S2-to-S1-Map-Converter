@@ -499,7 +499,7 @@ def process_geometry_mesh_models(
     """Turn failed brush candidates into compiled static props using Blender-generated SMD."""
     out = Path(output_dir)
     tools = toolchain or {}
-    blender = str(tools.get("blender", "")).strip()
+    blender = resolve_blender_executable(tools.get("blender", ""))
     game_dir = str(tools.get("game_dir", "")).strip()
     studiomdl = resolve_studiomdl_executable(tools.get("studiomdl", ""), game_dir)
     source_root = out / "models" / "s2_import"

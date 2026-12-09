@@ -337,12 +337,15 @@ def scale_variant_key(scale):
 
 
 def scale_smd_geometry(source_smd, target_smd, scale):
-    """Bake non-uniform/negative scale into SMD vertex positions and normals."""
+    """Bake scale into SMD vertices and preserve triangle facing for mirrored variants."""
     import math
     source, target = Path(source_smd), Path(target_smd)
+    sx, sy, sz = scale
+    mirrored = (sx * sy * sz) < 0
     lines = source.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     in_triangles = False
     triangle_row = 0
+    vertex_line_indices = []
     for index, line in enumerate(lines):
         stripped = line.strip()
         if stripped.lower() == "triangles":
@@ -354,6 +357,7 @@ def scale_smd_geometry(source_smd, target_smd, scale):
             break
         if triangle_row == 0:
             triangle_row = 1
+            vertex_line_indices = []
             continue
         parts = stripped.split()
         if len(parts) < 9:
@@ -362,7 +366,6 @@ def scale_smd_geometry(source_smd, target_smd, scale):
             px, py, pz, nx, ny, nz, u, v = [float(value) for value in parts[1:9]]
         except ValueError as exc:
             raise ValueError(f"Non-numeric SMD vertex row at line {index + 1}") from exc
-        sx, sy, sz = scale
         px, py, pz = px * sx, py * sy, pz * sz
         nx, ny, nz = nx / sx, ny / sy, nz / sz
         length = math.sqrt(nx * nx + ny * ny + nz * nz)
@@ -370,10 +373,22 @@ def scale_smd_geometry(source_smd, target_smd, scale):
             nx, ny, nz = nx / length, ny / length, nz / length
         parts[1:9] = [f"{value:.9g}" for value in (px, py, pz, nx, ny, nz, u, v)]
         lines[index] = " ".join(parts)
-        triangle_row = (triangle_row + 1) % 4
+        vertex_line_indices.append(index)
+        triangle_row += 1
+        if triangle_row == 4:
+            if mirrored:
+                # A negative determinant reverses geometric orientation. Swap the
+                # final two vertices so the transformed face winding still matches
+                # the inverse-transpose transformed normals.
+                lines[vertex_line_indices[1]], lines[vertex_line_indices[2]] = (
+                    lines[vertex_line_indices[2]], lines[vertex_line_indices[1]]
+                )
+            triangle_row = 0
+            vertex_line_indices = []
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
+
 
 def process_model_instances(
     project_root: str | Path,

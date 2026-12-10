@@ -202,6 +202,63 @@ def _blender_script_path() -> Path:
     return Path(__file__).with_name("blender_export.py")
 
 
+def _run_logged_process(
+    command: list[str],
+    log_path: str | Path,
+    timeout: int,
+    cwd: str | Path,
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run an external tool and persist its complete stdout/stderr, including failures."""
+    import time
+
+    log_file = Path(log_path)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    header = (
+        f"Command: {subprocess.list2cmdline(command)}\n"
+        f"Working directory: {cwd}\n"
+        f"Timeout: {timeout}s\n"
+    )
+
+    def as_text(value) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        return str(value)
+
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout,
+            cwd=str(cwd), check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - started
+        log = (
+            header + f"\nRESULT: TIMEOUT after {elapsed:.1f}s\n"
+            + "\n--- STDOUT (partial) ---\n" + as_text(exc.stdout)
+            + "\n--- STDERR (partial) ---\n" + as_text(exc.stderr)
+        )
+        log_file.write_text(log, encoding="utf-8", errors="replace")
+        raise RuntimeError(
+            f"Process timed out after {timeout}s. Full log: {log_file}\n{log[-8000:]}"
+        ) from exc
+    except OSError as exc:
+        elapsed = time.monotonic() - started
+        log = header + f"\nRESULT: FAILED TO START after {elapsed:.1f}s\n{type(exc).__name__}: {exc}\n"
+        log_file.write_text(log, encoding="utf-8", errors="replace")
+        raise RuntimeError(f"Could not launch process. Full log: {log_file}\n{exc}") from exc
+
+    elapsed = time.monotonic() - started
+    log = (
+        header + f"\nExit code: {completed.returncode}\nElapsed: {elapsed:.1f}s\n"
+        + "\n--- STDOUT ---\n" + (completed.stdout or "")
+        + "\n--- STDERR ---\n" + (completed.stderr or "")
+    )
+    log_file.write_text(log, encoding="utf-8", errors="replace")
+    return completed, log
+
+
 def export_smd_with_blender(
     blender_exe: str | Path,
     source_file: str | Path,
@@ -226,23 +283,30 @@ def export_smd_with_blender(
         "--python", str(script), "--",
         str(source.resolve()), str(out.resolve()), safe_name(object_name),
     ]
-    completed = subprocess.run(
-        command, capture_output=True, text=True, timeout=timeout,
-        cwd=str(out), check=False,
-    )
-    log = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    log_path = out / "logs" / f"{safe_name(object_name)}_blender.log"
+    completed, log = _run_logged_process(command, log_path, timeout, out)
     result_file = out / "blender_export_result.json"
     if completed.returncode != 0:
         raise RuntimeError(
-            f"Blender export failed (exit {completed.returncode}).\n"
-            f"Command: {subprocess.list2cmdline(command)}\n{log[-12000:]}"
+            f"Blender export failed (exit {completed.returncode}). Full log: {log_path}\n{log[-12000:]}"
         )
     if not result_file.is_file():
-        raise RuntimeError(f"Blender exited without writing its result file.\n{log[-8000:]}")
+        raise RuntimeError(
+            f"Blender exited without writing its result file. Full log: {log_path}\n{log[-8000:]}"
+        )
     result = json.loads(result_file.read_text(encoding="utf-8"))
+    if result.get("status") == "failed":
+        raise RuntimeError(
+            f"Blender script reported failure: {result.get('error', 'unknown error')}. "
+            f"Full log: {log_path}\n{result.get('traceback', '')}\n{log[-8000:]}"
+        )
     smd = Path(result.get("smd_file", ""))
     if not smd.is_file():
-        raise RuntimeError(f"Blender reported success but the SMD file is missing: {smd}\n{log[-8000:]}")
+        raise RuntimeError(
+            f"Blender reported success but the SMD file is missing: {smd}. "
+            f"Full log: {log_path}\n{log[-8000:]}"
+        )
+    result["log_file"] = str(log_path)
     result["log_tail"] = log[-4000:]
     return smd, result
 
@@ -263,14 +327,12 @@ def compile_qc(
     if not qc.is_file():
         raise FileNotFoundError(f"QC file not found: {qc}")
     command = [str(compiler), "-nop4", "-game", str(game), str(qc)]
-    completed = subprocess.run(
-        command, capture_output=True, text=True, timeout=timeout,
-        cwd=str(qc.parent), check=False,
-    )
-    log = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    log_path = Path(output_dir) / "logs" / f"{qc.stem}_studiomdl.log"
+    completed, log = _run_logged_process(command, log_path, timeout, qc.parent)
     if completed.returncode != 0:
         raise RuntimeError(
-            f"studiomdl failed (exit {completed.returncode}) for {qc.name}.\n{log[-12000:]}"
+            f"studiomdl failed (exit {completed.returncode}) for {qc.name}. "
+            f"Full log: {log_path}\n{log[-12000:]}"
         )
     model_name = _qc_model_name(qc)
     staged = Path(output_dir) / "models" / "s2_import"
@@ -287,7 +349,7 @@ def compile_qc(
             f"studiomdl returned success but {mdl.name} was not found under "
             f"{compiled_root}. Check the QC $modelname and CS:S game path.\n{log[-8000:]}"
         )
-    return {"model_file": str(mdl), "artifacts": copied, "log_tail": log[-4000:]}
+    return {"model_file": str(mdl), "artifacts": copied, "log_file": str(log_path), "log_tail": log[-4000:]}
 
 
 def resolve_studiomdl_executable(configured: str | Path | None, game_dir: str | Path | None) -> str:

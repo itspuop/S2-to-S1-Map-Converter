@@ -337,7 +337,18 @@ def compile_qc(
     model_name = _qc_model_name(qc)
     staged = Path(output_dir) / "models" / "s2_import"
     staged.mkdir(parents=True, exist_ok=True)
-    compiled_root = game / "models" / "s2_import"
+
+    # The generated QC declares models/s2_import/<name>.mdl. Some Source SDK
+    # toolchains resolve that path under the game models directory, creating
+    # game/models/models/s2_import instead of the canonical game/models/s2_import.
+    compiled_roots = [
+        game / "models" / "s2_import",
+        game / "models" / "models" / "s2_import",
+    ]
+    compiled_root = next(
+        (root for root in compiled_roots if (root / (model_name + ".mdl")).is_file()),
+        compiled_roots[0],
+    )
     copied = []
     for artifact in compiled_root.glob(model_name + ".*"):
         target = staged / artifact.name
@@ -345,11 +356,19 @@ def compile_qc(
         copied.append(str(target))
     mdl = staged / (model_name + ".mdl")
     if not mdl.is_file():
+        searched = ", ".join(str(root / (model_name + ".mdl")) for root in compiled_roots)
         raise RuntimeError(
-            f"studiomdl returned success but {mdl.name} was not found under "
-            f"{compiled_root}. Check the QC $modelname and CS:S game path.\n{log[-8000:]}"
+            f"studiomdl returned success but {mdl.name} was not found. "
+            f"Checked compiler output paths: {searched}. "
+            f"Check the QC $modelname and CS:S game path.\n{log[-8000:]}"
         )
-    return {"model_file": str(mdl), "artifacts": copied, "log_file": str(log_path), "log_tail": log[-4000:]}
+    return {
+        "model_file": str(mdl),
+        "artifacts": copied,
+        "compiler_model_file": str(compiled_root / (model_name + ".mdl")),
+        "log_file": str(log_path),
+        "log_tail": log[-4000:],
+    }
 
 
 def resolve_studiomdl_executable(configured: str | Path | None, game_dir: str | Path | None) -> str:

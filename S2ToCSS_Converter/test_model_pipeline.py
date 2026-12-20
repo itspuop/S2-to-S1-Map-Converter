@@ -6,6 +6,7 @@ from pathlib import Path
 
 from s2css.model_pipeline import (
     build_prop_entities,
+    compile_qc,
     process_geometry_mesh_models,
     process_model_instances,
     extract_smd_material_names,
@@ -110,6 +111,35 @@ class ModelPipelineTests(unittest.TestCase):
             self.assertIn("$staticprop", text)
             self.assertIn('$cdmaterials "s2_import"', text)
             self.assertIn('$collisionmodel "crate.smd"', text)
+
+
+    def test_compile_qc_recovers_models_written_under_duplicated_models_directory(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "cstrike"
+            compiler = root / "studiomdl.exe"
+            qc = root / "converted" / "models" / "s2_import" / "crate_static.qc"
+            output = root / "converted"
+            compiler.write_bytes(b"exe")
+            qc.parent.mkdir(parents=True)
+            qc.write_text('$modelname "models/s2_import/crate_static.mdl"\\n', encoding="utf-8")
+            compiled = game / "models" / "models" / "s2_import"
+            compiled.mkdir(parents=True)
+            for suffix in (".mdl", ".vvd", ".dx90.vtx"):
+                (compiled / f"crate_static{suffix}").write_bytes(b"compiled")
+
+            with unittest.mock.patch(
+                "s2css.model_pipeline._run_logged_process",
+                return_value=(unittest.mock.Mock(returncode=0), "compiler completed"),
+            ):
+                result = compile_qc(compiler, game, qc, output)
+
+            staged = output / "models" / "s2_import"
+            self.assertTrue((staged / "crate_static.mdl").is_file())
+            self.assertTrue((staged / "crate_static.vvd").is_file())
+            self.assertTrue((staged / "crate_static.dx90.vtx").is_file())
+            self.assertEqual(Path(result["compiler_model_file"]), compiled / "crate_static.mdl")
+            self.assertEqual(Path(result["model_file"]), staged / "crate_static.mdl")
 
     def test_builds_entity_only_for_compiled_model_with_unit_scale(self):
         rows = [{

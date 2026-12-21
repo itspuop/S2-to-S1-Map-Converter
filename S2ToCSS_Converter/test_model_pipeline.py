@@ -14,6 +14,7 @@ from s2css.model_pipeline import (
     safe_name,
     write_qc,
     resolve_studiomdl_executable,
+    resolve_game_directory,
     resolve_blender_executable,
     scale_smd_geometry,
 )
@@ -95,6 +96,14 @@ class ModelPipelineTests(unittest.TestCase):
             compiler.parent.mkdir(parents=True)
             compiler.write_bytes(b"exe")
             self.assertEqual(resolve_studiomdl_executable("", game), str(compiler))
+
+    def test_resolves_install_root_to_cstrike_gameinfo_directory(self):
+        with TemporaryDirectory() as tmp:
+            install = Path(tmp) / "Counter-Strike Source"
+            game = install / "cstrike"
+            game.mkdir(parents=True)
+            (game / "gameinfo.txt").write_text('"GameInfo" {}', encoding="utf-8")
+            self.assertEqual(resolve_game_directory(install), game)
 
     def test_prefers_configured_studiomdl_executable(self):
         with tempfile.TemporaryDirectory() as tmp:

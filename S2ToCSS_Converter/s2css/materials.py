@@ -376,6 +376,10 @@ def stage_materials_to_game(source_materials_root: Path, game_dir: Path) -> int:
     """Copy generated s2_import materials into the configured CS:S game directory."""
     source_root = Path(source_materials_root)
     game_root = Path(game_dir)
+    # The GUI may be given the Steam install root rather than the mod directory.
+    # Stage assets beside gameinfo.txt so the game and studiomdl see the same files.
+    if not (game_root / "gameinfo.txt").is_file() and (game_root / "cstrike" / "gameinfo.txt").is_file():
+        game_root = game_root / "cstrike"
     if not source_root.is_dir() or not game_root.is_dir():
         return 0
     target_root = game_root / "materials" / "s2_import"

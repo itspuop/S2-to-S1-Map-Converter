@@ -311,6 +311,16 @@ def export_smd_with_blender(
     return smd, result
 
 
+def resolve_game_directory(game_dir: str | Path | None) -> Path:
+    """Resolve a CS:S install root to the actual mod directory containing gameinfo.txt."""
+    game = Path(game_dir).expanduser()
+    candidates = [game, game / "cstrike", game / "hl2"]
+    for candidate in candidates:
+        if (candidate / "gameinfo.txt").is_file():
+            return candidate
+    return game
+
+
 def compile_qc(
     studiomdl_exe: str | Path,
     game_dir: str | Path,
@@ -319,11 +329,16 @@ def compile_qc(
     timeout: int = 900,
 ) -> dict:
     """Compile one QC using the user's CS:S studiomdl and stage generated model files."""
-    compiler, game, qc = Path(studiomdl_exe), Path(game_dir), Path(qc_file)
+    compiler, game, qc = Path(studiomdl_exe), resolve_game_directory(game_dir), Path(qc_file)
     if not compiler.is_file():
         raise FileNotFoundError(f"studiomdl.exe not found: {compiler}")
     if not game.is_dir():
         raise FileNotFoundError(f"CS:S game directory not found: {game}")
+    if not (game / "gameinfo.txt").is_file():
+        raise FileNotFoundError(
+            f"No gameinfo.txt found in {game} or its cstrike/hl2 subfolders. "
+            "Select the Counter-Strike Source install folder or its cstrike game folder."
+        )
     if not qc.is_file():
         raise FileNotFoundError(f"QC file not found: {qc}")
     command = [str(compiler), "-nop4", "-game", str(game), str(qc)]

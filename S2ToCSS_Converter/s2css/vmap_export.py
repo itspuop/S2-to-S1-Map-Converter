@@ -406,6 +406,85 @@ def _scan_source2_materials(
     )
     return report
 
+
+
+def _weld_mesh_topology(vertices, faces, tolerance: float = 1e-5):
+    """Weld coincident vertex records and remove duplicate geometric faces.
+
+    Source 2 polygon streams can contain multiple vertex indices at identical
+    coordinates. Index-only manifold checks then mistake a watertight cube or
+    box for an open mesh. Welding is deliberately geometric and conservative:
+    it does not invent missing faces or bridge real gaps.
+    """
+    import math
+
+    if tolerance <= 0 or not math.isfinite(tolerance):
+        raise ValueError("Topology weld tolerance must be finite and positive.")
+
+    welded = []
+    buckets = {}
+    remap = []
+    tolerance_sq = tolerance * tolerance
+
+    for vertex in vertices:
+        point = tuple(float(value) for value in vertex)
+        cell = tuple(math.floor(value / tolerance) for value in point)
+        match = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for candidate in buckets.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                        other = welded[candidate]
+                        distance_sq = sum((point[axis] - other[axis]) ** 2 for axis in range(3))
+                        if distance_sq <= tolerance_sq:
+                            match = candidate
+                            break
+                    if match is not None:
+                        break
+                if match is not None:
+                    break
+            if match is not None:
+                break
+        if match is None:
+            match = len(welded)
+            welded.append(point)
+            buckets.setdefault(cell, []).append(match)
+        remap.append(match)
+
+    canonical_faces = []
+    source_face_indices = []
+    seen_faces = {}
+    dropped_degenerate = []
+    duplicate_faces = []
+    for source_index, face in enumerate(faces):
+        mapped = [remap[index] for index in face]
+        compact = []
+        for vertex_index in mapped:
+            if not compact or compact[-1] != vertex_index:
+                compact.append(vertex_index)
+        if len(compact) > 1 and compact[0] == compact[-1]:
+            compact.pop()
+        if len(set(compact)) < 3:
+            dropped_degenerate.append(source_index)
+            continue
+        signature = tuple(sorted(set(compact)))
+        if signature in seen_faces:
+            duplicate_faces.append([seen_faces[signature], source_index])
+            continue
+        seen_faces[signature] = source_index
+        canonical_faces.append(compact)
+        source_face_indices.append(source_index)
+
+    return welded, canonical_faces, source_face_indices, {
+        "vertices_before": len(vertices),
+        "vertices_after": len(welded),
+        "welded_vertex_count": len(vertices) - len(welded),
+        "duplicate_faces_removed": duplicate_faces,
+        "degenerate_faces_removed": dropped_degenerate,
+        "weld_tolerance": tolerance,
+    }
+
+
 def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | None = None, materials_root: Path | None = None, material_map_path: Path | None = None, model_export_dir: Path | None = None) -> dict:
     started = time.monotonic()
     print(f"[1/3] Parsing editable VMAP: {vmap_path}", flush=True)
@@ -486,11 +565,13 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                 angles = decoded.get("angles", [0, 0, 0]) if decoded else [0, 0, 0]
                 scales = decoded.get("scales", [1, 1, 1]) if decoded else [1, 1, 1]
                 vertices = [_source_transform(p, origin, angles, scales) for p in positions]
+                brush_vertices, brush_faces, face_source_indices, topology_repair = _weld_mesh_topology(vertices, faces)
+                item["topology_repair"] = topology_repair
                 if decoded is not None:
                     item["position_stream_source"] = decoded.get("position_stream_source")
                     item["position_stream_candidates"] = decoded.get("position_stream_candidates", [])
                     item["local_geometry_metrics"] = _geometry_metrics(positions, faces)
-                    item["geometry_metrics"] = _geometry_metrics(vertices, faces)
+                    item["geometry_metrics"] = _geometry_metrics(brush_vertices, brush_faces)
                     # Preserve topology details for meshes that may pass validation but export
                     # incorrectly. Duplicate coordinates with different indices can hide broken
                     # topology from index-based manifold checks.
@@ -517,18 +598,18 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     validation = None
                 elif edge_count > MAX_EDGES or face_count > MAX_FACES:
                     validation = {"valid": False, "issues": [f"Mesh exceeds safe brush-export limit ({edge_count} edges / {face_count} faces)."]}
-                elif len(vertices) * len(faces) > MAX_VERTEX_FACE_PRODUCT:
-                    validation = {"valid": False, "issues": [f"Validation complexity limit exceeded ({len(vertices)} vertices x {len(faces)} faces)."]}
+                elif len(brush_vertices) * len(brush_faces) > MAX_VERTEX_FACE_PRODUCT:
+                    validation = {"valid": False, "issues": [f"Validation complexity limit exceeded ({len(brush_vertices)} vertices x {len(brush_faces)} faces)."]}
                 else:
-                    validation = validate_convex_brush(vertices, faces)
+                    validation = validate_convex_brush(brush_vertices, brush_faces)
                     # Index-based topology checks can miss duplicate faces when different
                     # vertex indices contain the same coordinates. Compare each face by
                     # its rounded geometric vertex set, independent of winding/order.
                     face_signatures = {}
                     duplicate_geometric_face_pairs = []
-                    for face_index, face in enumerate(faces):
+                    for face_index, face in enumerate(brush_faces):
                         signature = tuple(sorted(
-                            tuple(round(float(vertices[vertex_index][axis]), 4) for axis in range(3))
+                            tuple(round(float(brush_vertices[vertex_index][axis]), 4) for axis in range(3))
                             for vertex_index in face
                         ))
                         if signature in face_signatures:
@@ -551,12 +632,16 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     skipped += 1
                     mesh_key = "mesh_" + str(index) + "_" + str(node.get("guid") or "noguid")[:8]
                     mesh_json = model_export_dir / (mesh_key + ".json")
-                    model_origin = [sum(float(vertex[axis]) for vertex in vertices) / len(vertices) for axis in range(3)]
-                    model_vertices = [[float(vertex[axis]) - model_origin[axis] for axis in range(3)] for vertex in vertices]
+                    model_origin = [sum(float(vertex[axis]) for vertex in brush_vertices) / len(brush_vertices) for axis in range(3)]
+                    model_vertices = [[float(vertex[axis]) - model_origin[axis] for axis in range(3)] for vertex in brush_vertices]
                     mesh_payload = {
                         "name": mesh_key, "source_element_index": index,
-                        "vertices": model_vertices, "faces": faces,
-                        "materials": [entry.get("source1_material", "TOOLS/TOOLSNODRAW") for entry in face_material_assignments],
+                        "vertices": model_vertices, "faces": brush_faces,
+                        "materials": [
+                            face_material_assignments[source_face_index].get("source1_material", "TOOLS/TOOLSNODRAW")
+                            if source_face_index < len(face_material_assignments) else "TOOLS/TOOLSNODRAW"
+                            for source_face_index in face_source_indices
+                        ],
                         "source_transform_baked": True,
                         "source_origin": origin, "source_angles": angles, "source_scales": scales,
                         "model_origin": model_origin,
@@ -573,11 +658,12 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     vmf.write(f' solid\n {{\n  "id" "{next_id}"\n')
                     next_id += 1
                     # Use the shared VMF plane writer; it corrects face winding for Source 1 brush planes.
-                    for face_index, face in enumerate(faces):
-                        a, b, c = _plane_points(face, vertices, center)
+                    for face_index, face in enumerate(brush_faces):
+                        a, b, c = _plane_points(face, brush_vertices, center)
+                        source_face_index = face_source_indices[face_index]
                         material = (
-                            face_material_assignments[face_index]["source1_material"]
-                            if face_index < len(face_material_assignments)
+                            face_material_assignments[source_face_index]["source1_material"]
+                            if source_face_index < len(face_material_assignments)
                             else "TOOLS/TOOLSNODRAW"
                         )
                         vmf.write(_vmf_side(next_id, a, b, c, material))

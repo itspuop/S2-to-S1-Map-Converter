@@ -126,6 +126,8 @@ class ModelPipelineTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             game = root / "cstrike"
+            game.mkdir(parents=True)
+            (game / "gameinfo.txt").write_text('"GameInfo" {}', encoding="utf-8")
             compiler = root / "studiomdl.exe"
             qc = root / "converted" / "models" / "s2_import" / "crate_static.qc"
             output = root / "converted"

@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from s2css.vmf_export import MeshExportError, export_decoded_mesh, validate_convex_brush
+from s2css.vmap_export import _weld_mesh_topology
 
 
 CUBE = {
@@ -35,6 +36,27 @@ class VmfExportTests(unittest.TestCase):
             self.assertEqual(vmf.count('  side\n  {'), 6)
             self.assertLess(vmf.index('world\n{'), vmf.index(' solid\n {'))
             self.assertTrue(vmf.rstrip().endswith("}"))
+
+    def test_welds_duplicate_vertex_records_into_closed_cube(self):
+        # Source 2 sometimes stores each face with independent vertex indices.
+        # The coordinates still describe a watertight cube and should qualify
+        # for a brush rather than being sent through the model pipeline.
+        vertices = []
+        faces = []
+        for source_face in CUBE["face_loops"]:
+            face = []
+            for vertex_index in source_face:
+                face.append(len(vertices))
+                vertices.append(CUBE["positions_local"][vertex_index])
+            faces.append(face)
+
+        welded, canonical_faces, source_faces, repair = _weld_mesh_topology(vertices, faces)
+        report = validate_convex_brush(welded, canonical_faces)
+        self.assertTrue(report["valid"], report["issues"])
+        self.assertEqual(len(welded), 8)
+        self.assertEqual(len(canonical_faces), 6)
+        self.assertEqual(source_faces, list(range(6)))
+        self.assertEqual(repair["welded_vertex_count"], 16)
 
     def test_open_mesh_is_rejected(self):
         with self.assertRaises(MeshExportError):

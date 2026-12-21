@@ -651,7 +651,7 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     item["model_name"] = mesh_key
                     item["model_origin"] = model_origin
                 else:
-                    center = tuple(sum(v[k] for v in vertices) / len(vertices) for k in range(3))
+                    center = tuple(sum(v[k] for v in brush_vertices) / len(brush_vertices) for k in range(3))
                     item["vmf_solid_id"] = next_id
                     # Keep a source-mesh marker in the VMF text so exported solids can be traced.
                     vmf.write(f' // Source CMapMesh element {index} | GUID {node.get("guid")}\n')

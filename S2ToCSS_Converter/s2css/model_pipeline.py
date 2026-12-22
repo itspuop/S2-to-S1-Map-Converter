@@ -184,7 +184,9 @@ def write_qc(
     qc = Path(qc_path)
     qc.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        f'$modelname "models/s2_import/{model_name}.mdl"',
+        # $modelname is relative to the game's models/ directory; including
+        # another models/ prefix creates models/models/s2_import in some SDK builds.
+        f'$modelname "s2_import/{model_name}.mdl"',
         f'$body "body" "{smd_name}"',
         '$surfaceprop "default"',
         '$cdmaterials "s2_import"',

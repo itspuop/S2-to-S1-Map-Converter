@@ -75,7 +75,8 @@ def _model_conversion_qualification(vertices, faces, validation, metrics=None) -
     max_dimension = float(metrics.get("max_dimension", 0) or 0)
     issues = [str(issue).lower() for issue in (validation or {}).get("issues", [])]
 
-    substantial_topology = face_count >= 8 or vertex_count >= 12
+    # Require a meaningful amount of topology before paying for a dedicated model.
+    substantial_topology = face_count >= 24 or vertex_count >= 32
     non_convex = any("not convex" in issue or "crosses its face plane" in issue for issue in issues)
     non_planar = any("non-planar" in issue for issue in issues)
     non_manifold = any("non-manifold" in issue for issue in issues)

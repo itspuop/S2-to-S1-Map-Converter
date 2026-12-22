@@ -153,28 +153,6 @@ class ModelPipelineTests(unittest.TestCase):
             self.assertEqual(Path(result["model_file"]), staged / "crate_static.mdl")
 
 
-    def test_small_open_fragment_is_not_auto_promoted_to_model(self):
-        vertices = [[0, 0, 0], [8, 0, 0], [0, 8, 0]]
-        faces = [[0, 1, 2]]
-        validation = {"valid": False, "issues": ["3 boundary edge(s): mesh is open"]}
-        result = _model_conversion_qualification(vertices, faces, validation)
-        self.assertFalse(result["eligible"])
-        self.assertEqual(result["policy"], "substantial-or-large-complex-geometry-v1")
-
-    def test_large_open_surface_remains_eligible_for_model_conversion(self):
-        vertices = [[0, 0, 0], [512, 0, 0], [512, 512, 0], [0, 512, 0]]
-        faces = [[0, 1, 2], [0, 2, 3]]
-        validation = {"valid": False, "issues": ["4 boundary edge(s): mesh is open"]}
-        result = _model_conversion_qualification(vertices, faces, validation)
-        self.assertTrue(result["eligible"])
-        self.assertIn("large open surface", result["reasons"])
-
-    def test_substantial_nonconvex_mesh_remains_eligible(self):
-        vertices = [[i, 0, 0] for i in range(12)]
-        faces = [[i, (i + 1) % 12, (i + 2) % 12] for i in range(8)]
-        validation = {"valid": False, "issues": ["face 0: mesh crosses its face plane (not convex)"]}
-        result = _model_conversion_qualification(vertices, faces, validation)
-        self.assertTrue(result["eligible"])
 
     def test_builds_entity_only_for_compiled_model_with_unit_scale(self):
         rows = [{

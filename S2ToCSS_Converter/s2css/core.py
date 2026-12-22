@@ -462,7 +462,7 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
                         if skipped_meshes:
                             report.warnings.append(
                                 f'{len(skipped_meshes)} CMapMesh node(s) were not exported as VMF brushes because they were '
-                                'too complex, ambiguous, open, non-planar, non-manifold, or non-convex; eligible meshes are sent through the model pipeline. '
+                                'too complex, ambiguous, open, non-planar, non-manifold, or non-convex. Only substantial/large failed meshes are auto-promoted to the model pipeline; small fragments remain listed for manual review. '
                                 f'First reason: {skipped_meshes[0].get("reason", "see mesh report")}'
                             )
                         progress(
@@ -477,6 +477,10 @@ def run_conversion(input_path: Path, output_dir: Path, vtfcmd='', report_callbac
                         report.counts['complex_mesh_model_candidates'] = sum(
                             1 for item in geometry_result.get('meshes', [])
                             if item.get('status') == 'model_candidate'
+                        )
+                        report.counts['mesh_model_candidates_rejected_by_policy'] = sum(
+                            1 for item in geometry_result.get('meshes', [])
+                            if item.get('model_conversion_qualification', {}).get('eligible') is False
                         )
                         report.counts['complex_mesh_models_compiled'] = sum(
                             1 for item in mesh_model_result.get('models', []) if item.get('status') == 'compiled'

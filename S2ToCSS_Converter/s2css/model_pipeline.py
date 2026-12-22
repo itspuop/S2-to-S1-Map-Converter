@@ -184,7 +184,9 @@ def write_qc(
     qc = Path(qc_path)
     qc.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        f'$modelname "models/s2_import/{model_name}.mdl"',
+        # $modelname is relative to the game's models/ directory; including
+        # another models/ prefix creates models/models/s2_import in some SDK builds.
+        f'$modelname "s2_import/{model_name}.mdl"',
         f'$body "body" "{smd_name}"',
         '$surfaceprop "default"',
         '$cdmaterials "s2_import"',
@@ -311,6 +313,16 @@ def export_smd_with_blender(
     return smd, result
 
 
+def resolve_game_directory(game_dir: str | Path | None) -> Path:
+    """Resolve a CS:S install root to the actual mod directory containing gameinfo.txt."""
+    game = Path(game_dir).expanduser()
+    candidates = [game, game / "cstrike", game / "hl2"]
+    for candidate in candidates:
+        if (candidate / "gameinfo.txt").is_file():
+            return candidate
+    return game
+
+
 def compile_qc(
     studiomdl_exe: str | Path,
     game_dir: str | Path,
@@ -319,11 +331,16 @@ def compile_qc(
     timeout: int = 900,
 ) -> dict:
     """Compile one QC using the user's CS:S studiomdl and stage generated model files."""
-    compiler, game, qc = Path(studiomdl_exe), Path(game_dir), Path(qc_file)
+    compiler, game, qc = Path(studiomdl_exe), resolve_game_directory(game_dir), Path(qc_file)
     if not compiler.is_file():
         raise FileNotFoundError(f"studiomdl.exe not found: {compiler}")
     if not game.is_dir():
         raise FileNotFoundError(f"CS:S game directory not found: {game}")
+    if not (game / "gameinfo.txt").is_file():
+        raise FileNotFoundError(
+            f"No gameinfo.txt found in {game} or its cstrike/hl2 subfolders. "
+            "Select the Counter-Strike Source install folder or its cstrike game folder."
+        )
     if not qc.is_file():
         raise FileNotFoundError(f"QC file not found: {qc}")
     command = [str(compiler), "-nop4", "-game", str(game), str(qc)]
@@ -338,9 +355,8 @@ def compile_qc(
     staged = Path(output_dir) / "models" / "s2_import"
     staged.mkdir(parents=True, exist_ok=True)
 
-    # The generated QC declares models/s2_import/<name>.mdl. Some Source SDK
-    # toolchains resolve that path under the game models directory, creating
-    # game/models/models/s2_import instead of the canonical game/models/s2_import.
+    # Current generated QCs declare s2_import/<name>.mdl relative to game/models.
+    # Retain the duplicated directory as a compatibility fallback for older QCs.
     compiled_roots = [
         game / "models" / "s2_import",
         game / "models" / "models" / "s2_import",

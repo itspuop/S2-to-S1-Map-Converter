@@ -61,6 +61,49 @@ def _geometry_metrics(vertices, faces) -> dict:
         "largest_face_index": max_face_index,
     }
 
+def _model_conversion_qualification(vertices, faces, validation, metrics=None) -> dict:
+    """Conservatively select failed brushes that are worth an expensive model build.
+
+    Small open fragments are common in editable VMAPs. Sending every failed brush
+    through Blender creates thousands of tiny one-off models. Keep substantial,
+    genuinely complex geometry eligible while leaving small/open fragments visible
+    in the mesh report for manual review.
+    """
+    vertex_count = len(vertices)
+    face_count = len(faces)
+    metrics = metrics or _geometry_metrics(vertices, faces)
+    max_dimension = float(metrics.get("max_dimension", 0) or 0)
+    issues = [str(issue).lower() for issue in (validation or {}).get("issues", [])]
+
+    substantial_topology = face_count >= 8 or vertex_count >= 12
+    non_convex = any("not convex" in issue or "crosses its face plane" in issue for issue in issues)
+    non_planar = any("non-planar" in issue for issue in issues)
+    non_manifold = any("non-manifold" in issue for issue in issues)
+    open_surface = any("boundary edge" in issue or "mesh is open" in issue for issue in issues)
+
+    reasons = []
+    if substantial_topology:
+        reasons.append("substantial topology")
+    if non_convex and face_count >= 6:
+        reasons.append("non-convex geometry")
+    if non_planar and max_dimension >= 128:
+        reasons.append("large non-planar geometry")
+    if non_manifold and face_count >= 8:
+        reasons.append("substantial non-manifold geometry")
+    if open_surface and face_count >= 2 and max_dimension >= 256:
+        reasons.append("large open surface")
+
+    eligible = bool(reasons) and vertex_count >= 3 and face_count >= 1
+    return {
+        "eligible": eligible,
+        "reasons": reasons,
+        "vertex_count": vertex_count,
+        "face_count": face_count,
+        "max_dimension": round(max_dimension, 4),
+        "policy": "substantial-or-large-complex-geometry-v1",
+    }
+
+
 
 def _material_diagnostics(elements: list[dict], mesh_attrs: dict) -> dict:
     """Capture Source 2 material references and per-face material fields for later mapping."""
@@ -576,11 +619,14 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     # incorrectly. Duplicate coordinates with different indices can hide broken
                     # topology from index-based manifold checks.
                     duplicate_position_pairs = []
-                    for pi, p in enumerate(positions):
-                        for qi in range(pi + 1, len(positions)):
-                            q = positions[qi]
-                            if all(abs(float(p[k]) - float(q[k])) <= 1e-5 for k in range(3)):
-                                duplicate_position_pairs.append([pi, qi])
+                    # Hash rounded coordinates instead of comparing every vertex pair.
+                    # The old nested loop was quadratic and became costly on dense maps.
+                    duplicate_position_buckets = {}
+                    for pi, point in enumerate(positions):
+                        key = tuple(round(float(point[k]), 5) for k in range(3))
+                        for qi in duplicate_position_buckets.get(key, []):
+                            duplicate_position_pairs.append([qi, pi])
+                        duplicate_position_buckets.setdefault(key, []).append(pi)
                     diagnostic_flags = []
                     if duplicate_position_pairs:
                         diagnostic_flags.append("duplicate_position_coordinates")
@@ -627,7 +673,13 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     item["counts"] = decoded.get("counts")
                 if decoded is None:
                     pass  # Preflight already marked this oversized mesh as skipped.
-                elif not validation["valid"]:
+                elif not validation["valid"] and _model_conversion_qualification(
+                    brush_vertices, brush_faces, validation, item.get("geometry_metrics")
+                )["eligible"]:
+                    qualification = _model_conversion_qualification(
+                        brush_vertices, brush_faces, validation, item.get("geometry_metrics")
+                    )
+                    item["model_conversion_qualification"] = qualification
                     item.update({"status": "model_candidate", "reason": "; ".join(validation["issues"])})
                     skipped += 1
                     mesh_key = "mesh_" + str(index) + "_" + str(node.get("guid") or "noguid")[:8]
@@ -650,6 +702,18 @@ def export_vmap_to_vmf(vmap_path: Path, output_path: Path, report_path: Path | N
                     item["model_source_json"] = str(mesh_json)
                     item["model_name"] = mesh_key
                     item["model_origin"] = model_origin
+                elif not validation["valid"]:
+                    qualification = _model_conversion_qualification(
+                        brush_vertices, brush_faces, validation, item.get("geometry_metrics")
+                    )
+                    item["model_conversion_qualification"] = qualification
+                    item.update({
+                        "status": "manual_or_unsupported",
+                        "reason": "Below automatic model-conversion threshold; "
+                                  "small/open fragments are retained in the mesh report for manual review. "
+                                  + "; ".join(validation.get("issues", [])),
+                    })
+                    skipped += 1
                 else:
                     center = tuple(sum(v[k] for v in brush_vertices) / len(brush_vertices) for k in range(3))
                     item["vmf_solid_id"] = next_id

@@ -122,6 +122,29 @@ class ModelPipelineTests(unittest.TestCase):
             self.assertIn('$collisionmodel "crate.smd"', text)
 
 
+    def test_compile_qc_stages_model_from_canonical_models_directory(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "cstrike"
+            game.mkdir(parents=True)
+            (game / "gameinfo.txt").write_text('"GameInfo" {}', encoding="utf-8")
+            compiler = root / "studiomdl.exe"
+            compiler.write_bytes(b"exe")
+            qc = root / "converted" / "models" / "s2_import" / "crate_static.qc"
+            qc.parent.mkdir(parents=True)
+            write_qc(qc, "crate_static", "crate.smd", True)
+            compiled = game / "models" / "s2_import"
+            compiled.mkdir(parents=True)
+            for suffix in (".mdl", ".vvd", ".dx90.vtx"):
+                (compiled / f"crate_static{suffix}").write_bytes(b"compiled")
+            with unittest.mock.patch(
+                "s2css.model_pipeline._run_logged_process",
+                return_value=(unittest.mock.Mock(returncode=0), "compiler completed"),
+            ):
+                result = compile_qc(compiler, game, qc, root / "converted")
+            self.assertEqual(Path(result["compiler_model_file"]), compiled / "crate_static.mdl")
+            self.assertTrue((root / "converted" / "models" / "s2_import" / "crate_static.mdl").is_file())
+
     def test_compile_qc_recovers_models_written_under_duplicated_models_directory(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

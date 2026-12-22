@@ -355,9 +355,8 @@ def compile_qc(
     staged = Path(output_dir) / "models" / "s2_import"
     staged.mkdir(parents=True, exist_ok=True)
 
-    # The generated QC declares models/s2_import/<name>.mdl. Some Source SDK
-    # toolchains resolve that path under the game models directory, creating
-    # game/models/models/s2_import instead of the canonical game/models/s2_import.
+    # Current generated QCs declare s2_import/<name>.mdl relative to game/models.
+    # Retain the duplicated directory as a compatibility fallback for older QCs.
     compiled_roots = [
         game / "models" / "s2_import",
         game / "models" / "models" / "s2_import",
